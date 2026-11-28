@@ -1,0 +1,266 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import type { AccountInfo, PublicConfig, SignStatus } from '../../../shared/types'
+import { Badge, Button, Card, KeyValue, TextArea, TextInput, Switch, useToast } from '../components/ui'
+import { Icon } from '../components/Icons'
+import { formatBytes, formatDateTime, memberLabel } from '../utils'
+
+interface AccountPageProps {
+  config: PublicConfig
+  signStatus: SignStatus | null
+  onConfigChanged: (config: PublicConfig) => void
+}
+
+export function AccountPage({ config, signStatus, onConfigChanged }: AccountPageProps): ReactNode {
+  const toast = useToast()
+  const [cookie, setCookie] = useState('')
+  const [verifying, setVerifying] = useState(false)
+  const [info, setInfo] = useState<AccountInfo | null>(null)
+  const [kps, setKps] = useState('')
+  const [sign, setSign] = useState('')
+  const [vcode, setVcode] = useState('')
+  const [auto, setAuto] = useState(config.checkin.auto)
+  const [time, setTime] = useState(config.checkin.time)
+  const [saving, setSaving] = useState(false)
+  const [signing, setSigning] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
+
+  useEffect(() => {
+    setAuto(config.checkin.auto)
+    setTime(config.checkin.time)
+  }, [config.checkin.auto, config.checkin.time])
+
+  const verify = async (): Promise<void> => {
+    setVerifying(true)
+    try {
+      const result = await window.api.account.verify(cookie.trim() || undefined)
+      setInfo(result)
+      setCookie('')
+      toast(`CK 校验成功：${result.nickname}`, 'success')
+      onConfigChanged(await window.api.config.get())
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  const saveSign = async (): Promise<void> => {
+    setSaving(true)
+    try {
+      const checkin: NonNullable<Parameters<typeof window.api.config.update>[0]>['checkin'] = {
+        auto,
+        time
+      }
+      if (kps.trim()) checkin.kps = kps.trim()
+      if (sign.trim()) checkin.sign = sign.trim()
+      if (vcode.trim()) checkin.vcode = vcode.trim()
+      const updated = await window.api.config.update({ checkin })
+      onConfigChanged(updated)
+      setKps('')
+      setSign('')
+      setVcode('')
+      toast('签到设置已保存', 'success')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const clearSign = async (): Promise<void> => {
+    if (!window.confirm('清除已保存的签到参数？清除后自动签到会停止。')) return
+    try {
+      const updated = await window.api.config.update({ checkin: { clear: true, auto: false } })
+      onConfigChanged(updated)
+      toast('签到参数已清除', 'success')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }
+
+  const signNow = async (): Promise<void> => {
+    setSigning(true)
+    try {
+      const params =
+        kps.trim() && sign.trim() && vcode.trim()
+          ? { kps: kps.trim(), sign: sign.trim(), vcode: vcode.trim() }
+          : undefined
+      const result = await window.api.checkin.now(params)
+      if (result.success) {
+        setKps('')
+        setSign('')
+        setVcode('')
+      }
+      onConfigChanged(await window.api.config.get())
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setSigning(false)
+    }
+  }
+
+  const nickname = info?.nickname || config.account.nickname
+  const member = memberLabel(config.account.memberType)
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>账号与签到</h1>
+          <p>CK 用于转存和下载；签到参数用于每日领取空间。两者独立保存、独立校验。</p>
+        </div>
+      </div>
+
+      <div className="grid grid-2">
+        <Card
+          title="夸克 CK"
+          subtitle="从浏览器登录 pan.quark.cn 后复制完整 Cookie"
+          actions={<Badge tone={config.account.cookieSet ? 'success' : 'warn'} dot>{config.account.cookieSet ? '已配置' : '未配置'}</Badge>}
+        >
+          <div className="account-row">
+            <div className="avatar">{nickname ? nickname.slice(0, 1) : 'Q'}</div>
+            <div className="account-main">
+              <strong>{nickname || '尚未连接账号'}</strong>
+              <span>{config.account.cookieSet ? 'CK 已加密保存在本机' : '请粘贴 CK 后点击校验'}</span>
+            </div>
+            <Badge tone={member.tone} dot>
+              {member.text}
+            </Badge>
+          </div>
+
+          {config.account.totalCapacity > 0 ? (
+            <KeyValue label="空间占用">
+              {formatBytes(config.account.useCapacity)} / {formatBytes(config.account.totalCapacity)}
+            </KeyValue>
+          ) : null}
+
+          {config.account.memberType === 'NORMAL' ? (
+            <div className="notice notice-warn">
+              <Icon name="alert" size={16} />
+              <span>
+                当前账号是普通用户，夸克对大文件/4K 视频通常限速到 200–300KB/s。任务页可尝试“换节点”；仍慢通常需要升级 SVIP。
+              </span>
+            </div>
+          ) : null}
+
+          <TextArea
+            label="Cookie"
+            rows={5}
+            value={cookie}
+            onChange={(event) => setCookie(event.target.value)}
+            placeholder={
+              config.account.cookieSet
+                ? '已配置。留空表示不修改；粘贴新的 CK 可覆盖。'
+                : '粘贴完整 Cookie，例如：__pus=...; __puus=...; ...'
+            }
+            hint="必须包含 __pus、__puus 等登录字段；不要只粘贴 __pus。"
+          />
+          <div className="row-actions">
+            <Button variant="primary" icon="shield" loading={verifying} onClick={() => void verify()}>
+              校验并保存
+            </Button>
+            <Button variant="ghost" icon="copy" onClick={() => void navigator.clipboard.readText().then(setCookie)}>
+              从剪贴板粘贴
+            </Button>
+          </div>
+          <div className="notice">
+            <Icon name="shield" size={16} />
+            <span>CK 使用 Windows DPAPI 加密存储，只发送给夸克官方接口；PanHub 只接收搜索关键词。</span>
+          </div>
+        </Card>
+
+        <Card
+          title="每日签到"
+          subtitle="夸克签到需要手机端抓包参数，PC 端 CK 无法签到"
+          actions={
+            <Badge tone={config.checkin.configured ? 'success' : 'warn'} dot>
+              {config.checkin.configured ? '参数已配置' : '参数未配置'}
+            </Badge>
+          }
+        >
+          <div className="form-grid">
+            <TextInput
+              label="kps"
+              value={kps}
+              onChange={(event) => setKps(event.target.value)}
+              placeholder={config.checkin.configured ? '已配置，留空不修改' : '手机端抓包的 kps'}
+            />
+            <TextInput
+              label="sign"
+              value={sign}
+              onChange={(event) => setSign(event.target.value)}
+              placeholder={config.checkin.configured ? '已配置，留空不修改' : '手机端抓包的 sign'}
+            />
+            <TextInput
+              label="vcode"
+              value={vcode}
+              onChange={(event) => setVcode(event.target.value)}
+              placeholder={config.checkin.configured ? '已配置，留空不修改' : '手机端抓包的 vcode'}
+            />
+          </div>
+          <div className="inline-settings">
+            <Switch checked={auto} onChange={setAuto} label="打开客户端自动签到" />
+            <label className="time-field">
+              <span>每日时间</span>
+              <input
+                type="time"
+                className="input time-input"
+                value={time}
+                onChange={(event) => setTime(event.target.value)}
+              />
+            </label>
+          </div>
+          <div className="row-actions">
+            <Button variant="primary" icon="check" loading={saving} onClick={() => void saveSign()}>
+              保存签到设置
+            </Button>
+            <Button variant="outline" icon="spark" loading={signing} disabled={!config.checkin.configured && !(kps && sign && vcode)} onClick={() => void signNow()}>
+              立即签到
+            </Button>
+            {config.checkin.configured ? (
+              <Button variant="ghost" icon="trash" onClick={() => void clearSign()}>
+                清除参数
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="sign-status">
+            <KeyValue label="自动签到">{signStatus?.auto ? `每天 ${signStatus.time}` : '已关闭'}</KeyValue>
+            <KeyValue label="最近签到">{signStatus?.lastDate ? formatDateTime(`${signStatus.lastDate}T00:00:00`) : '暂无记录'}</KeyValue>
+            <KeyValue label="结果">{signStatus?.lastResult || '暂无'}</KeyValue>
+            {signStatus?.todaySigned ? <Badge tone="success" dot>今日已签到</Badge> : <Badge tone="neutral">今日未签到</Badge>}
+          </div>
+        </Card>
+      </div>
+
+      <Card
+        title="如何获取签到参数"
+        subtitle="只有手机端抓包才能拿到 kps / sign / vcode"
+        actions={
+          <Button size="sm" variant="ghost" icon="chevron" onClick={() => setShowHelp((value) => !value)}>
+            {showHelp ? '收起' : '展开'}
+          </Button>
+        }
+      >
+        {showHelp ? (
+          <ol className="help-list">
+            <li>在手机上打开夸克 App，进入「会员中心 → 每日福利」。</li>
+            <li>用 ProxyPin / Mitmproxy / Fiddler 抓包，找到域名 `drive-m.quark.cn` 的请求。</li>
+            <li>筛选路径为 `/1/clouddrive/capacity/growth/info` 的 GET 请求。</li>
+            <li>复制 URL 里的 `kps`、`sign`、`vcode` 三个参数，填到上方对应输入框。</li>
+            <li>点击「立即签到」验证；成功后再打开「自动签到」。</li>
+          </ol>
+        ) : (
+          <p className="muted">
+            当前 CK 是 PC 端 Cookie，只能转存和下载。签到走的是手机端接口，需要额外的 kps / sign / vcode。
+            没有这三个参数时，客户端不会假装签到成功。
+          </p>
+        )}
+        <div className="notice notice-warn">
+          <Icon name="alert" size={16} />
+          <span>签到参数和 CK 一样会过期。若签到失败，请重新抓包获取最新参数。</span>
+        </div>
+      </Card>
+    </div>
+  )
+}

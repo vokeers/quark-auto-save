@@ -1,0 +1,796 @@
+import { app } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import type {
+  DeleteMode,
+  SelectedItem,
+  Task,
+  TaskCreateInput,
+  TaskFile
+} from '../../shared/types'
+import type { ConfigStore } from '../config'
+import { logger } from '../logger'
+import { QuarkClient, QuarkError, type QuarkFileItem } from './quark'
+import { downloadFile } from './downloader'
+
+interface TaskManagerOptions {
+  config: ConfigStore
+  onUpdate: (task: Task) => void
+  onFinished?: (task: Task) => void
+}
+
+interface FlattenedFile {
+  fid: string
+  name: string
+  relativePath: string
+  size: number
+}
+
+const MAX_FILES = 5000
+const MAX_DEPTH = 24
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+function sanitizeName(name: string): string {
+  let value = name
+    .replace(/[\\/:*?"<>|\r\n\t]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '')
+  if (!value) value = '未命名'
+  if (WINDOWS_RESERVED.test(value)) value = `_${value}`
+  return value.slice(0, 120)
+}
+
+function timestampForDir(): string {
+  const now = new Date()
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index += 1
+  }
+  return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function isStopped(task: Task): boolean {
+  return task.status === 'paused' || task.status === 'canceled'
+}
+
+function uniqueDir(base: string): string {
+  if (!fs.existsSync(base)) return base
+  for (let index = 2; index < 100; index += 1) {
+    const candidate = `${base} (${index})`
+    if (!fs.existsSync(candidate)) return candidate
+  }
+  return `${base}-${Date.now()}`
+}
+
+function localPathFor(root: string, relativePath: string): string {
+  const segments = relativePath
+    .split('/')
+    .map((segment) => sanitizeName(segment))
+    .filter(Boolean)
+  let full = path.join(root, ...segments)
+  if (full.length > 240) {
+    const ext = path.extname(full)
+    const dir = path.dirname(full)
+    const base = path.basename(full, ext)
+    const room = Math.max(12, 240 - dir.length - ext.length - 1)
+    full = path.join(dir, `${base.slice(0, room)}${ext}`)
+  }
+  return full
+}
+
+export class TaskManager {
+  private readonly config: ConfigStore
+  private readonly onUpdate: (task: Task) => void
+  private readonly onFinished?: (task: Task) => void
+  private readonly tasksFile: string
+  private readonly tasks: Task[] = []
+  private readonly controllers = new Map<string, AbortController>()
+  private readonly running = new Set<string>()
+  private readonly speeds = new Map<string, Map<string, number>>()
+  private readonly autoSwitches = new Map<string, number>()
+  private readonly lastEmit = new Map<string, number>()
+  private persistTimer: NodeJS.Timeout | null = null
+
+  constructor(options: TaskManagerOptions) {
+    this.config = options.config
+    this.onUpdate = options.onUpdate
+    this.onFinished = options.onFinished
+    this.tasksFile = path.join(app.getPath('userData'), 'tasks.json')
+    this.load()
+  }
+
+  private load(): void {
+    try {
+      if (!fs.existsSync(this.tasksFile)) return
+      const parsed = JSON.parse(fs.readFileSync(this.tasksFile, 'utf8')) as Task[]
+      if (!Array.isArray(parsed)) return
+      for (const item of parsed) {
+        if (!item || typeof item.id !== 'string') continue
+        const task: Task = {
+          ...item,
+          selected: Array.isArray(item.selected) ? item.selected : [],
+          files: Array.isArray(item.files) ? item.files : [],
+          totalBytes: Number(item.totalBytes) || 0,
+          downloadedBytes: Number(item.downloadedBytes) || 0,
+          speedBps: 0,
+          deleteMode: item.deleteMode === 'permanent' ? 'permanent' : 'recycle'
+        }
+        if (['saving', 'listing', 'downloading', 'deleting'].includes(task.status)) {
+          task.status = 'paused'
+          task.message = '客户端上次退出，任务已暂停，可继续下载'
+        }
+        this.tasks.push(task)
+      }
+      this.persistNow()
+    } catch (error) {
+      logger.warn('任务', `读取任务记录失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private persistNow(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.tasksFile), { recursive: true })
+      fs.writeFileSync(this.tasksFile, JSON.stringify(this.tasks, null, 2), 'utf8')
+    } catch (error) {
+      logger.warn('任务', `保存任务记录失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private schedulePersist(): void {
+    if (this.persistTimer) return
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null
+      this.persistNow()
+    }, 500)
+  }
+
+  flush(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+    this.persistNow()
+  }
+
+  private clone(task: Task): Task {
+    return {
+      ...task,
+      selected: task.selected.map((item) => ({ ...item })),
+      files: task.files.map((file) => ({ ...file }))
+    }
+  }
+
+  private emit(task: Task, force = false): void {
+    task.updatedAt = new Date().toISOString()
+    const now = Date.now()
+    const last = this.lastEmit.get(task.id) ?? 0
+    if (!force && now - last < 350) {
+      this.schedulePersist()
+      return
+    }
+    this.lastEmit.set(task.id, now)
+    this.onUpdate(this.clone(task))
+    this.schedulePersist()
+  }
+
+  list(): Task[] {
+    return [...this.tasks]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((task) => this.clone(task))
+  }
+
+  get(id: string): Task {
+    const task = this.tasks.find((item) => item.id === id)
+    if (!task) throw new Error('任务不存在')
+    return task
+  }
+
+  create(input: TaskCreateInput): Task {
+    const runtime = this.config.get()
+    if (!runtime.account.cookie) throw new Error('请先在「账号与签到」中配置夸克 CK')
+    if (!input.selected.length) throw new Error('请至少选择一个文件或文件夹')
+
+    const id = randomUUID()
+    const rawTitle = input.title || input.selected[0]?.name || input.keyword || '未命名资源'
+    const safeTitle = sanitizeName(rawTitle).slice(0, 80) || `任务-${id.slice(0, 6)}`
+    const localDir = uniqueDir(path.join(runtime.download.root, safeTitle))
+    fs.mkdirSync(localDir, { recursive: true })
+
+    const pwdId = QuarkClient.parseShareUrl(input.shareUrl).pwdId
+    const now = new Date().toISOString()
+    const task: Task = {
+      id,
+      title: safeTitle,
+      keyword: input.keyword,
+      shareUrl: input.shareUrl,
+      passcode: input.passcode,
+      pwdId,
+      shareStoken: input.shareStoken || '',
+      selected: input.selected.map((item) => ({ ...item })),
+      cloudDirPath: `/QuarkPilot缓存/${timestampForDir()}-${safeTitle}`,
+      localDir,
+      status: 'created',
+      message: '任务已创建',
+      createdAt: now,
+      updatedAt: now,
+      files: [],
+      totalBytes: 0,
+      downloadedBytes: 0,
+      speedBps: 0,
+      deleteMode: runtime.download.deleteMode
+    }
+
+    this.tasks.push(task)
+    this.emit(task, true)
+    logger.info('任务', `创建任务「${task.title}」，目标目录 ${task.localDir}`)
+    void this.run(task)
+    return this.clone(task)
+  }
+
+  private async run(task: Task): Promise<void> {
+    if (this.running.has(task.id)) return
+    this.running.add(task.id)
+    const client = new QuarkClient(this.config.get().account.cookie)
+    try {
+      if (task.status === 'canceled') return
+
+      if (!task.cloudDirFid) {
+        task.status = 'saving'
+        task.message = '正在创建云端缓存目录'
+        this.emit(task, true)
+        task.cloudDirFid = await client.ensureDir(task.cloudDirPath)
+      }
+
+      if (isStopped(task)) return
+
+      let existing: QuarkFileItem[] = []
+      try {
+        existing = await client.listDir(task.cloudDirFid)
+      } catch {
+        existing = []
+      }
+
+      if (!existing.length) {
+        task.status = 'saving'
+        task.message = '正在转存文件到云端缓存'
+        this.emit(task, true)
+        await this.saveSelected(client, task)
+      }
+
+      if (isStopped(task)) return
+
+      task.status = 'listing'
+      task.message = '正在读取云端文件列表'
+      this.emit(task, true)
+      const flattened = await this.flattenDir(client, task.cloudDirFid, '')
+      if (!flattened.length) {
+        task.status = 'deleting'
+        task.totalBytes = 0
+        task.files = []
+        task.message = '所选内容没有可下载文件（可能是空文件夹），正在清理云端缓存'
+        this.emit(task, true)
+        try {
+          if (task.cloudDirFid) await client.deleteCloudDir(task.cloudDirFid, task.deleteMode === 'permanent')
+          task.cloudDirFid = undefined
+          task.message = '所选内容没有可下载文件（可能是空文件夹），云端缓存已清理'
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          task.message = `所选内容没有可下载文件，但云端缓存清理失败：${message}`
+        }
+        task.status = 'completed'
+        task.speedBps = 0
+        this.emit(task, true)
+        logger.info('任务', `任务「${task.title}」没有可下载文件，已结束`)
+        this.onFinished?.(this.clone(task))
+        return
+      }
+
+      task.files = flattened.map((file) => ({
+        fid: file.fid,
+        name: file.name,
+        relativePath: file.relativePath,
+        size: file.size,
+        downloaded: 0,
+        status: 'pending',
+        localPath: localPathFor(task.localDir, file.relativePath)
+      }))
+      task.totalBytes = task.files.reduce((sum, file) => sum + Math.max(0, file.size), 0)
+      task.downloadedBytes = 0
+      task.message = `准备下载 ${task.files.length} 个文件（${formatBytes(task.totalBytes)}）`
+      this.emit(task, true)
+
+      await this.startDownloads(task, client)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (task.status === 'canceled') {
+        logger.info('任务', `任务「${task.title}」已取消`)
+      } else if (task.status === 'paused') {
+        logger.info('任务', `任务「${task.title}」已暂停`)
+      } else {
+        task.status = 'failed'
+        task.error = message
+        task.message = `失败：${message}`
+        task.speedBps = 0
+        this.emit(task, true)
+        logger.error('任务', `任务「${task.title}」失败：${message}`)
+        this.onFinished?.(this.clone(task))
+      }
+    } finally {
+      this.running.delete(task.id)
+      this.controllers.delete(task.id)
+      this.speeds.delete(task.id)
+    }
+  }
+
+  private async saveSelected(client: QuarkClient, task: Task): Promise<void> {
+    const selected = task.selected
+    if (!selected.length) throw new Error('没有可转存的文件')
+
+    let stoken = task.shareStoken || ''
+    let tokenMap = new Map(selected.map((item) => [item.fid, item.shareFidToken]))
+    if (!stoken) {
+      stoken = (await client.shareToken(task.pwdId, task.passcode)).stoken
+      tokenMap = await this.refreshShareTokens(client, task, stoken)
+    }
+
+    try {
+      await this.saveBatches(client, task, stoken, tokenMap)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/token|stoken|分享|失效|校验/i.test(message)) throw error
+      logger.warn('任务', `分享令牌可能已过期，重新获取：${message}`)
+      stoken = (await client.shareToken(task.pwdId, task.passcode)).stoken
+      tokenMap = await this.refreshShareTokens(client, task, stoken)
+      if (!tokenMap.size) throw new Error('分享链接已失效或文件已删除，请重新搜索')
+      await this.saveBatches(client, task, stoken, tokenMap)
+    }
+
+    task.shareStoken = stoken
+    await sleep(400)
+  }
+
+  private async saveBatches(
+    client: QuarkClient,
+    task: Task,
+    stoken: string,
+    tokenMap: Map<string, string>
+  ): Promise<void> {
+    const selected = task.selected
+    const missing = selected.filter((item) => !tokenMap.get(item.fid))
+    if (missing.length) throw new Error(`分享文件令牌缺失（${missing[0].name}），请重新打开分享`)
+
+    for (let index = 0; index < selected.length; index += 100) {
+      const batch = selected.slice(index, index + 100)
+      const saved = await client.saveShare({
+        fidList: batch.map((item) => item.fid),
+        fidTokenList: batch.map((item) => tokenMap.get(item.fid)!),
+        toPdirFid: task.cloudDirFid!,
+        pwdId: task.pwdId,
+        stoken
+      })
+      const result = await client.queryTask(saved.task_id)
+      const topFids = result.save_as?.save_as_top_fids ?? []
+      logger.info('任务', `已转存 ${batch.length} 项到「${task.cloudDirPath}」，返回 ${topFids.length} 个 fid`)
+    }
+  }
+
+  private async refreshShareTokens(
+    client: QuarkClient,
+    task: Task,
+    stoken: string
+  ): Promise<Map<string, string>> {
+    const wanted = new Set(task.selected.map((item) => item.fid))
+    const map = new Map<string, string>()
+
+    const visit = async (pdirFid: string, depth: number): Promise<void> => {
+      if (depth > 10 || map.size >= wanted.size) return
+      const items = await client.shareDetail(task.pwdId, stoken, pdirFid)
+      for (const item of items) {
+        if (wanted.has(item.fid) && item.share_fid_token) map.set(item.fid, item.share_fid_token)
+        if (item.dir && depth < 10) await visit(item.fid, depth + 1)
+        if (map.size >= wanted.size) return
+      }
+    }
+
+    await visit('0', 0)
+    return map
+  }
+
+  private async flattenDir(client: QuarkClient, pdirFid: string, prefix: string, depth = 0): Promise<FlattenedFile[]> {
+    if (depth > MAX_DEPTH) return []
+    const items = await client.listDir(pdirFid)
+    const files: FlattenedFile[] = []
+    for (const item of items) {
+      const relativePath = prefix ? `${prefix}/${item.file_name}` : item.file_name
+      if (item.dir) {
+        const children = await this.flattenDir(client, item.fid, relativePath, depth + 1)
+        files.push(...children)
+      } else {
+        files.push({
+          fid: item.fid,
+          name: item.file_name,
+          relativePath,
+          size: Number(item.size) || 0
+        })
+      }
+      if (files.length > MAX_FILES) throw new Error(`文件数量超过 ${MAX_FILES} 个，请缩小选择范围`)
+    }
+    return files
+  }
+
+  private async startDownloads(task: Task, client: QuarkClient): Promise<void> {
+    const controller = new AbortController()
+    this.controllers.set(task.id, controller)
+    task.status = 'downloading'
+    task.message = '正在下载'
+    task.error = undefined
+    task.speedBps = 0
+    this.emit(task, true)
+    logger.info('任务', `开始下载「${task.title}」，共 ${task.files.length} 个文件`)
+
+    const started = Date.now()
+    let lowSpeedTicks = 0
+    let autoSwitch = false
+    const monitor = setInterval(() => {
+      if (controller.signal.aborted || task.status !== 'downloading') return
+      const switchCount = this.autoSwitches.get(task.id) ?? 0
+      if (task.totalBytes < 512 * 1024 * 1024 || switchCount >= 3) return
+      if (Date.now() - started < 20000) return
+      if (task.speedBps < 600 * 1024) lowSpeedTicks += 1
+      else lowSpeedTicks = 0
+      if (lowSpeedTicks >= 3) {
+        lowSpeedTicks = 0
+        autoSwitch = true
+        this.autoSwitches.set(task.id, switchCount + 1)
+        logger.info('任务', `任务「${task.title}」速度持续偏低，自动切换下载节点`)
+        controller.abort()
+      }
+    }, 5000)
+
+    try {
+      await this.downloadAll(client, task, controller.signal)
+    } finally {
+      clearInterval(monitor)
+    }
+    this.controllers.delete(task.id)
+
+    if (autoSwitch) {
+      task.status = 'paused'
+      task.message = `速度持续偏低，正在自动切换节点（${this.autoSwitches.get(task.id) || 1}/3）`
+      task.speedBps = 0
+      this.emit(task, true)
+      setTimeout(() => {
+        void this.autoResume(task.id)
+      }, 1200)
+      return
+    }
+
+    if (controller.signal.aborted || isStopped(task)) {
+      task.speedBps = 0
+      this.emit(task, true)
+      return
+    }
+
+    const failed = task.files.filter((file) => file.status === 'failed')
+    if (failed.length) {
+      task.status = 'partial'
+      task.message = `${failed.length} 个文件下载失败，可点击继续重试（云端缓存已保留）`
+      task.speedBps = 0
+      this.emit(task, true)
+      logger.warn('任务', `任务「${task.title}」部分失败：${failed[0]?.error || '未知错误'}`)
+      this.onFinished?.(this.clone(task))
+      return
+    }
+
+    task.status = 'downloaded'
+    task.downloadedBytes = task.totalBytes
+    task.speedBps = 0
+    task.message = '下载完成'
+    this.emit(task, true)
+
+    if (task.deleteMode === 'permanent' || task.deleteMode === 'recycle') {
+      await this.deleteCloudInternal(client, task)
+    } else {
+      task.status = 'completed'
+      task.message = '下载完成（云端缓存已保留）'
+      this.emit(task, true)
+      this.onFinished?.(this.clone(task))
+    }
+  }
+
+  private async downloadAll(client: QuarkClient, task: Task, signal: AbortSignal): Promise<void> {
+    const queue = task.files.filter((file) => file.status !== 'done' && file.status !== 'skipped')
+    if (!queue.length) return
+
+    const speedMap = new Map<string, number>()
+    this.speeds.set(task.id, speedMap)
+    let index = 0
+
+    const concurrency = Math.min(
+      Math.max(1, this.config.get().download.fileConcurrency),
+      Math.max(1, queue.length)
+    )
+
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (signal.aborted) return
+        const file = queue[index]
+        index += 1
+        if (!file) return
+        await this.downloadOne(client, task, file, signal, speedMap)
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()))
+
+    task.speedBps = 0
+    this.speeds.delete(task.id)
+    this.emit(task, true)
+  }
+
+  private async downloadOne(
+    client: QuarkClient,
+    task: Task,
+    file: TaskFile,
+    signal: AbortSignal,
+    speedMap: Map<string, number>
+  ): Promise<void> {
+    if (signal.aborted) return
+    try {
+      if (file.size > 0) {
+        try {
+          const stat = fs.statSync(file.localPath)
+          if (stat.size === file.size) {
+            file.status = 'done'
+            file.downloaded = file.size
+            file.error = undefined
+            speedMap.set(file.fid, 0)
+            this.recalcProgress(task)
+            this.emit(task, true)
+            return
+          }
+        } catch {
+          // 文件不存在，继续下载
+        }
+      }
+
+      file.status = 'downloading'
+      file.error = undefined
+      this.emit(task, true)
+
+      const items = await client.fileDownload([file.fid])
+      const item = items.find((entry) => entry.fid === file.fid) ?? items[0]
+      if (!item?.download_url) throw new Error('无法获取下载链接，可能是会员限制或文件已失效')
+
+      const headers = client.getDownloadHeaders()
+      const refreshUrl = async (): Promise<string> => {
+        const fresh = await client.fileDownload([file.fid])
+        const freshItem = fresh.find((entry) => entry.fid === file.fid) ?? fresh[0]
+        if (!freshItem?.download_url) throw new Error('下载链接刷新失败')
+        Object.assign(headers, client.getDownloadHeaders())
+        return freshItem.download_url
+      }
+
+      await downloadFile({
+        url: item.download_url,
+        size: file.size,
+        destPath: file.localPath,
+        headers,
+        connections: this.config.get().download.connections,
+        signal,
+        refreshUrl,
+        onProgress: (downloaded, _total, speed) => {
+          file.downloaded = downloaded
+          speedMap.set(file.fid, speed)
+          task.speedBps = [...speedMap.values()].reduce((sum, value) => sum + Math.max(0, value), 0)
+          this.recalcProgress(task)
+          this.emit(task)
+        }
+      })
+
+      file.status = 'done'
+      file.downloaded = file.size || file.downloaded
+      file.error = undefined
+      speedMap.set(file.fid, 0)
+      this.recalcProgress(task)
+      this.emit(task, true)
+      logger.info('任务', `下载完成：${file.relativePath}`)
+    } catch (error) {
+      if (signal.aborted) {
+        file.status = 'pending'
+        speedMap.set(file.fid, 0)
+        this.emit(task, true)
+        return
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      file.status = 'failed'
+      file.error = message
+      speedMap.set(file.fid, 0)
+      task.speedBps = [...speedMap.values()].reduce((sum, value) => sum + Math.max(0, value), 0)
+      this.emit(task, true)
+      logger.error('任务', `下载失败 ${file.relativePath}：${message}`)
+    }
+  }
+
+  private recalcProgress(task: Task): void {
+    task.downloadedBytes = task.files.reduce((sum, file) => {
+      if (file.status === 'done') return sum + Math.max(0, file.size || file.downloaded)
+      return sum + Math.max(0, file.downloaded)
+    }, 0)
+  }
+
+  private async deleteCloudInternal(client: QuarkClient, task: Task): Promise<void> {
+    if (!task.cloudDirFid) {
+      task.status = 'downloaded'
+      task.message = '下载完成，但未找到云端缓存目录，请手动清理'
+      this.emit(task, true)
+      return
+    }
+    task.status = 'deleting'
+    task.message = task.deleteMode === 'permanent' ? '正在永久删除云端缓存' : '正在删除云端缓存（回收站）'
+    this.emit(task, true)
+    try {
+      await client.deleteCloudDir(task.cloudDirFid, task.deleteMode === 'permanent')
+      task.cloudDirFid = undefined
+      task.status = 'completed'
+      task.message = task.deleteMode === 'permanent' ? '下载完成，云端缓存已永久删除' : '下载完成，云端缓存已移入回收站'
+      task.speedBps = 0
+      this.autoSwitches.delete(task.id)
+      this.emit(task, true)
+      logger.info('任务', `任务「${task.title}」完成，云端缓存已清理`)
+      this.onFinished?.(this.clone(task))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      task.status = 'downloaded'
+      task.message = `下载完成，但云端缓存删除失败：${message}`
+      task.speedBps = 0
+      this.emit(task, true)
+      logger.warn('任务', `云端缓存删除失败「${task.title}」：${message}`)
+      this.onFinished?.(this.clone(task))
+    }
+  }
+
+  pause(id: string): Task {
+    const task = this.get(id)
+    if (!['downloading', 'saving', 'listing'].includes(task.status)) {
+      throw new Error('当前状态无法暂停')
+    }
+    task.status = 'paused'
+    task.message = '已暂停'
+    task.speedBps = 0
+    this.controllers.get(id)?.abort()
+    this.emit(task, true)
+    return this.clone(task)
+  }
+
+  resume(id: string): Task {
+    const task = this.get(id)
+    if (this.running.has(id)) throw new Error('任务正在运行')
+    if (!['paused', 'partial', 'failed', 'canceled'].includes(task.status)) {
+      throw new Error('当前状态无法继续')
+    }
+    if (!task.cloudDirFid) throw new Error('云端缓存不存在，请重新搜索并创建任务')
+
+    if (!task.files.length) {
+      task.status = 'created'
+      task.message = '继续转存'
+      this.emit(task, true)
+      void this.run(task)
+      return this.clone(task)
+    }
+
+    for (const file of task.files) {
+      if (file.status === 'failed' || file.status === 'downloading') {
+        file.status = 'pending'
+        file.error = undefined
+      }
+    }
+    task.status = 'downloading'
+    task.message = '继续下载'
+    task.error = undefined
+    this.emit(task, true)
+
+    this.running.add(id)
+    const client = new QuarkClient(this.config.get().account.cookie)
+    void this.startDownloads(task, client)
+      .catch((error) => {
+        const message = error instanceof Error ? error.message : String(error)
+        task.status = 'failed'
+        task.error = message
+        task.message = `失败：${message}`
+        this.emit(task, true)
+      })
+      .finally(() => this.running.delete(id))
+    return this.clone(task)
+  }
+
+  cancel(id: string): Task {
+    const task = this.get(id)
+    if (!['downloading', 'saving', 'listing', 'paused', 'partial', 'failed'].includes(task.status)) {
+      throw new Error('当前状态无法取消')
+    }
+    task.status = 'canceled'
+    task.message = '已取消，云端缓存已保留'
+    task.speedBps = 0
+    this.controllers.get(id)?.abort()
+    this.emit(task, true)
+    return this.clone(task)
+  }
+
+  retry(id: string): Task {
+    const task = this.get(id)
+    if (task.status === 'failed' && !task.cloudDirFid) {
+      throw new Error('任务尚未完成转存，无法续传，请重新创建任务')
+    }
+    return this.resume(id)
+  }
+
+  async switchNode(id: string): Promise<Task> {
+    const task = this.get(id)
+    if (task.status !== 'downloading') throw new Error('只有下载中的任务可以切换节点')
+    this.autoSwitches.delete(id)
+    logger.info('任务', `手动切换下载节点：「${task.title}」`)
+    this.controllers.get(id)?.abort()
+    task.status = 'paused'
+    task.message = '正在切换下载节点'
+    task.speedBps = 0
+    this.emit(task, true)
+
+    const started = Date.now()
+    while (this.running.has(id) && Date.now() - started < 15000) {
+      await sleep(200)
+    }
+    if (this.running.has(id)) throw new Error('下载停止超时，请稍后重试')
+    return this.resume(id)
+  }
+
+  private async autoResume(id: string): Promise<void> {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      if (!this.running.has(id)) {
+        try {
+          this.resume(id)
+        } catch (error) {
+          logger.warn(
+            '任务',
+            `自动切换节点后继续失败：${error instanceof Error ? error.message : String(error)}`
+          )
+        }
+        return
+      }
+      await sleep(300)
+    }
+  }
+
+  async deleteCloud(id: string): Promise<Task> {
+    const task = this.get(id)
+    if (this.running.has(id)) throw new Error('任务正在运行，无法删除云端缓存')
+    if (!task.cloudDirFid) throw new Error('没有可删除的云端缓存')
+    const client = new QuarkClient(this.config.get().account.cookie)
+    await this.deleteCloudInternal(client, task)
+    return this.clone(task)
+  }
+
+  remove(id: string): void {
+    const index = this.tasks.findIndex((item) => item.id === id)
+    if (index < 0) throw new Error('任务不存在')
+    if (this.running.has(id)) throw new Error('任务正在运行，无法移除')
+    this.tasks.splice(index, 1)
+    this.autoSwitches.delete(id)
+    this.persistNow()
+  }
+}
