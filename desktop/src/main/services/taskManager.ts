@@ -759,6 +759,19 @@ export class TaskManager {
     return this.resume(id)
   }
 
+  async adjustConnections(id: string, connections: number): Promise<Task> {
+    const task = this.get(id)
+    const value = Math.min(64, Math.max(1, Math.round(Number(connections) || 0)))
+    this.config.patch({ download: { connections: value } })
+    logger.info('任务', `调整「${task.title}」连接数为 ${value}`)
+    if (task.status === 'downloading') {
+      return this.switchNode(id)
+    }
+    task.message = `已设置为 ${value} 连接，继续下载后生效`
+    this.emit(task, true)
+    return this.clone(task)
+  }
+
   async switchNode(id: string): Promise<Task> {
     const task = this.get(id)
     if (task.status !== 'downloading') throw new Error('只有下载中的任务可以切换节点')

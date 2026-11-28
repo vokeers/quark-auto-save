@@ -196,6 +196,9 @@ export function registerIpc(options: {
   ipcMain.handle('tasks:cancel', (_event, id: string) => tasks.cancel(String(id)))
   ipcMain.handle('tasks:retry', (_event, id: string) => tasks.retry(String(id)))
   ipcMain.handle('tasks:switchNode', (_event, id: string) => tasks.switchNode(String(id)))
+  ipcMain.handle('tasks:setConnections', (_event, id: string, connections: number) =>
+    tasks.adjustConnections(String(id), Number(connections))
+  )
   ipcMain.handle('tasks:deleteCloud', (_event, id: string) => tasks.deleteCloud(String(id)))
 
   ipcMain.handle('tasks:openFolder', async (_event, id: string) => {

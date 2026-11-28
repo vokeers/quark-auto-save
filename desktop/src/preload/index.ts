@@ -36,6 +36,7 @@ const api: IpcApi = {
     cancel: (id) => invoke('tasks:cancel', id),
     retry: (id) => invoke('tasks:retry', id),
     switchNode: (id) => invoke('tasks:switchNode', id),
+    setConnections: (id, connections) => invoke('tasks:setConnections', id, connections),
     deleteCloud: (id) => invoke('tasks:deleteCloud', id),
     openFolder: (id) => invoke('tasks:openFolder', id),
     remove: (id) => invoke('tasks:remove', id)

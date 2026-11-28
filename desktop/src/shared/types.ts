@@ -257,6 +257,7 @@ export interface IpcApi {
     cancel: (id: string) => Promise<Task>
     retry: (id: string) => Promise<Task>
     switchNode: (id: string) => Promise<Task>
+    setConnections: (id: string, connections: number) => Promise<Task>
     deleteCloud: (id: string) => Promise<Task>
     openFolder: (id: string) => Promise<void>
     remove: (id: string) => Promise<void>

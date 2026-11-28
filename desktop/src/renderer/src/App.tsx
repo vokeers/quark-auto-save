@@ -262,6 +262,7 @@ function AppShell(): ReactNode {
             <TasksPage
               tasks={tasks}
               memberType={config.account.memberType}
+              connections={config.download.connections}
               onRefresh={() => void reloadTasks()}
               onConfigChanged={setConfig}
             />

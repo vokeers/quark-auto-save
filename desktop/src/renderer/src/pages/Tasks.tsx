@@ -7,6 +7,7 @@ import { formatBytes, formatDateTime, formatSpeed, memberLabel, percent, statusI
 interface TasksPageProps {
   tasks: Task[]
   memberType: string
+  connections: number
   onRefresh: () => void
   onConfigChanged: (config: PublicConfig) => void
 }
@@ -43,7 +44,7 @@ function fileStatusTone(status: TaskFile['status']): string {
   }
 }
 
-export function TasksPage({ tasks, memberType, onRefresh, onConfigChanged }: TasksPageProps): ReactNode {
+export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigChanged }: TasksPageProps): ReactNode {
   const toast = useToast()
   const member = memberLabel(memberType)
   const [filter, setFilter] = useState<'all' | 'active' | 'done'>('all')
@@ -88,6 +89,16 @@ export function TasksPage({ tasks, memberType, onRefresh, onConfigChanged }: Tas
   }
   const switchNode = (task: Task): void => {
     void withBusy(task.id, () => window.api.tasks.switchNode(task.id), '已切换下载节点')
+  }
+  const adjustConnections = (task: Task, value: number): void => {
+    void withBusy(
+      task.id,
+      async () => {
+        await window.api.tasks.setConnections(task.id, value)
+        onConfigChanged(await window.api.config.get())
+      },
+      `已调整为 ${value} 连接`
+    )
   }
   const optimize = (task: Task): void => {
     void withBusy(
@@ -216,11 +227,20 @@ export function TasksPage({ tasks, memberType, onRefresh, onConfigChanged }: Tas
                           <Button size="sm" variant="ghost" icon="refresh" disabled={isBusy} onClick={() => switchNode(task)}>
                             换节点
                           </Button>
-                          {task.totalBytes > 512 * 1024 * 1024 ? (
-                            <Button size="sm" variant="ghost" icon="spark" disabled={isBusy} onClick={() => optimize(task)}>
-                              48 连接
-                            </Button>
-                          ) : null}
+                          <select
+                            className="input select"
+                            style={{ width: 96 }}
+                            value={connections}
+                            disabled={isBusy}
+                            title="每文件连接数；运行中调整会重启连接，已下载分片保留"
+                            onChange={(event) => adjustConnections(task, Number(event.target.value))}
+                          >
+                            {[1, 4, 8, 16, 24, 32, 48, 64].map((value) => (
+                              <option key={value} value={value}>
+                                {value} 连接
+                              </option>
+                            ))}
+                          </select>
                         </>
                       ) : null}
                       {task.status === 'paused' || task.status === 'partial' || task.status === 'canceled' ? (
