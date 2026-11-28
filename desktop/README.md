@@ -5,6 +5,7 @@
 > 参考项目：[Cp0204/quark-auto-save](https://github.com/Cp0204/quark-auto-save)（AGPL-3.0）。
 > 本项目是独立的桌面实现，复用其夸克 API 调用思路，不包含原 Flask WebUI。
 > PanHub 是第三方搜索源，与本客户端无隶属关系。
+> 本仓库只包含 `desktop/` 桌面客户端源码；原项目的 Flask WebUI 代码不在本仓库。
 
 ---
 
@@ -172,6 +173,16 @@ desktop/
 ```
 
 技术栈：Electron 33 + React 19 + Vite 6 + TypeScript 5.7。
+
+### 更新记录
+
+| 版本 | 主要内容 |
+|---|---|
+| 0.1.2 | PanHub 搜索/解析 429 时自动换匿名票据；解析额度用完时明确提示备用链接 |
+| 0.1.1 | 账号类型与容量、手动换节点、16 连接、低速自动换节点、8MB 分块断点续传 |
+| 0.1.0 | 初版：CK 管理、PanHub 搜索、转存、下载、云端清理、签到、托盘 |
+
+> 仓库根目录只保留 `desktop/`、`LICENSE` 与 `.gitignore`；原项目源码不纳入本仓库。
 
 ---
 

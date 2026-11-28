@@ -2,3 +2,19 @@ quark_config_debug.json
 __pycache__
 /config
 .vscode
+
+# 原项目文件（仅本地保留，不纳入仓库）
+/.dockerignore
+/.github/
+/Dockerfile
+/README.md
+/app/
+/img/
+/notify.py
+/plugins/
+/quark_auto_save.py
+/quark_config.json
+/requirements.txt
+/skills/
+/docker-compose.yml
+/使用教程.md
