@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import type { PublicConfig, SignStatus, Task } from '../../../shared/types'
 import { Badge, Button, Card, EmptyState, ProgressBar, TextInput } from '../components/ui'
 import { Icon } from '../components/Icons'
-import { formatBytes, formatDateTime, memberLabel, percent, relativeTime, statusInfo } from '../utils'
+import { formatBytes, formatDateTime, formatEta, memberLabel, percent, relativeTime, statusInfo } from '../utils'
 
 interface DashboardProps {
   config: PublicConfig
@@ -207,6 +207,9 @@ export function Dashboard({ config, tasks, signStatus, signing, onSign, onNaviga
                       <span>
                         {formatBytes(task.downloadedBytes)} / {formatBytes(task.totalBytes)}
                       </span>
+                      {task.status === 'downloading' && task.speedBps > 0 && task.totalBytes > task.downloadedBytes ? (
+                        <span>剩余 {formatEta((task.totalBytes - task.downloadedBytes) / task.speedBps)}</span>
+                      ) : null}
                     </div>
                     <ProgressBar
                       value={task.downloadedBytes}

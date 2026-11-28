@@ -76,6 +76,18 @@ export function statusInfo(status: TaskStatus): { text: string; tone: string } {
   return map[status] ?? { text: status, tone: 'neutral' }
 }
 
+export function formatEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return ''
+  const total = Math.round(seconds)
+  if (total < 60) return `${total} 秒`
+  const minutes = Math.floor(total / 60)
+  if (minutes < 60) return `${minutes} 分 ${total % 60} 秒`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`
+  const days = Math.floor(hours / 24)
+  return `${days} 天 ${hours % 24} 小时`
+}
+
 export function percent(done: number, total: number): number {
   if (!total || total <= 0) return 0
   return Math.max(0, Math.min(100, (done / total) * 100))

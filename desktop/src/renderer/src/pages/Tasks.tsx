@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { PublicConfig, Task, TaskFile } from '../../../shared/types'
 import { Badge, Button, Card, EmptyState, ProgressBar, useToast } from '../components/ui'
 import { Icon } from '../components/Icons'
-import { formatBytes, formatDateTime, formatSpeed, memberLabel, percent, statusInfo } from '../utils'
+import { formatBytes, formatDateTime, formatEta, formatSpeed, memberLabel, percent, statusInfo } from '../utils'
 
 interface TasksPageProps {
   tasks: Task[]
@@ -302,6 +302,9 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
                       {formatBytes(task.downloadedBytes)} / {formatBytes(task.totalBytes)}
                     </span>
                     {task.status === 'downloading' ? <span className="speed">{formatSpeed(task.speedBps)}</span> : null}
+                    {task.status === 'downloading' && task.speedBps > 0 && task.totalBytes > task.downloadedBytes ? (
+                      <span>预计剩余 {formatEta((task.totalBytes - task.downloadedBytes) / task.speedBps)}</span>
+                    ) : null}
                     <span>
                       {doneFiles}/{task.files.length || '—'} 个文件
                     </span>
