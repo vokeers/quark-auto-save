@@ -94,12 +94,12 @@ export function TasksPage({ tasks, memberType, onRefresh, onConfigChanged }: Tas
       task.id,
       async () => {
         const updated = await window.api.config.update({
-          download: { connections: 16, fileConcurrency: 1 }
+          download: { connections: 48, fileConcurrency: 1 }
         })
         onConfigChanged(updated)
         await window.api.tasks.switchNode(task.id)
       },
-      '已切换为 16 连接并重新申请节点'
+      '已切换为 48 连接并重新申请节点'
     )
   }
   const deleteCloud = (task: Task): void => {
@@ -159,7 +159,7 @@ export function TasksPage({ tasks, memberType, onRefresh, onConfigChanged }: Tas
             disabled={busy.has(largeActive.id)}
             onClick={() => optimize(largeActive)}
           >
-            16 连接并换节点
+            48 连接并换节点
           </Button>
         </div>
       ) : null}
@@ -218,7 +218,7 @@ export function TasksPage({ tasks, memberType, onRefresh, onConfigChanged }: Tas
                           </Button>
                           {task.totalBytes > 512 * 1024 * 1024 ? (
                             <Button size="sm" variant="ghost" icon="spark" disabled={isBusy} onClick={() => optimize(task)}>
-                              16 连接
+                              48 连接
                             </Button>
                           ) : null}
                         </>

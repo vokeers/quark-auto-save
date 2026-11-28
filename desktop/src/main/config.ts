@@ -81,7 +81,7 @@ function defaultConfig(): RuntimeConfig {
     download: {
       root: path.join(app.getPath('downloads'), 'QuarkPilot'),
       fileConcurrency: 2,
-      connections: 6,
+      connections: 32,
       deleteMode: 'recycle'
     },
     panhub: {
@@ -146,7 +146,7 @@ export class ConfigStore {
       download: {
         root: stored.download?.root || defaults.download.root,
         fileConcurrency: Math.min(4, Math.max(1, Number(stored.download?.fileConcurrency) || 2)),
-        connections: Math.min(16, Math.max(1, Number(stored.download?.connections) || 6)),
+        connections: Math.min(64, Math.max(1, Number(stored.download?.connections) || 32)),
         deleteMode: stored.download?.deleteMode === 'permanent' ? 'permanent' : 'recycle'
       },
       panhub: {
@@ -247,7 +247,7 @@ export class ConfigStore {
         this.runtime.download.fileConcurrency = Math.min(4, Math.max(1, d.fileConcurrency))
       }
       if (typeof d.connections === 'number') {
-        this.runtime.download.connections = Math.min(16, Math.max(1, d.connections))
+        this.runtime.download.connections = Math.min(64, Math.max(1, d.connections))
       }
       if (d.deleteMode === 'recycle' || d.deleteMode === 'permanent') {
         this.runtime.download.deleteMode = d.deleteMode

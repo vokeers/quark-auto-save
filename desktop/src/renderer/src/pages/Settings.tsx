@@ -112,13 +112,13 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
             <label className="field">
               <span className="field-label">每文件连接数</span>
               <select className="input select" value={connections} onChange={(event) => setConnections(Number(event.target.value))}>
-                {[1, 2, 4, 6, 8, 12, 16].map((value) => (
+                {[1, 4, 8, 16, 24, 32, 48, 64].map((value) => (
                   <option key={value} value={value}>
                     {value} 线程
                   </option>
                 ))}
               </select>
-              <span className="field-hint">支持 Range 时启用多线程；不稳定时降到 4。</span>
+              <span className="field-hint">普通账号被按连接限速，连接越多总速度越高；实测 48 线程最稳，64 线程略降。</span>
             </label>
           </div>
 

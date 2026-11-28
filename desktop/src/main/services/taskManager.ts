@@ -119,7 +119,14 @@ export class TaskManager {
       if (!fs.existsSync(this.tasksFile)) return
       const parsed = JSON.parse(fs.readFileSync(this.tasksFile, 'utf8')) as Task[]
       if (!Array.isArray(parsed)) return
-      for (const item of parsed) {
+      const valid = parsed.filter((item) => item && typeof item.id === 'string')
+      if (parsed.length > 0 && valid.length === 0) {
+        const backup = `${this.tasksFile}.corrupt-${Date.now()}.bak`
+        fs.copyFileSync(this.tasksFile, backup)
+        logger.warn('任务', `任务记录格式异常，已备份到 ${backup}`)
+        return
+      }
+      for (const item of valid) {
         if (!item || typeof item.id !== 'string') continue
         const task: Task = {
           ...item,
@@ -145,7 +152,9 @@ export class TaskManager {
   private persistNow(): void {
     try {
       fs.mkdirSync(path.dirname(this.tasksFile), { recursive: true })
-      fs.writeFileSync(this.tasksFile, JSON.stringify(this.tasks, null, 2), 'utf8')
+      const tmp = `${this.tasksFile}.tmp`
+      fs.writeFileSync(tmp, JSON.stringify(this.tasks, null, 2), 'utf8')
+      fs.renameSync(tmp, this.tasksFile)
     } catch (error) {
       logger.warn('任务', `保存任务记录失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -446,14 +455,19 @@ export class TaskManager {
     const started = Date.now()
     let lowSpeedTicks = 0
     let autoSwitch = false
+    const normalAccount = this.config.get().account.memberType === 'NORMAL'
+    const switchThreshold = normalAccount ? 80 * 1024 : 600 * 1024
+    const maxAutoSwitch = normalAccount ? 1 : 3
+    const lowSpeedLimit = normalAccount ? 4 : 3
+    const warmupMs = normalAccount ? 45000 : 20000
     const monitor = setInterval(() => {
       if (controller.signal.aborted || task.status !== 'downloading') return
       const switchCount = this.autoSwitches.get(task.id) ?? 0
-      if (task.totalBytes < 512 * 1024 * 1024 || switchCount >= 3) return
-      if (Date.now() - started < 20000) return
-      if (task.speedBps < 600 * 1024) lowSpeedTicks += 1
+      if (task.totalBytes < 512 * 1024 * 1024 || switchCount >= maxAutoSwitch) return
+      if (Date.now() - started < warmupMs) return
+      if (task.speedBps < switchThreshold) lowSpeedTicks += 1
       else lowSpeedTicks = 0
-      if (lowSpeedTicks >= 3) {
+      if (lowSpeedTicks >= lowSpeedLimit) {
         lowSpeedTicks = 0
         autoSwitch = true
         this.autoSwitches.set(task.id, switchCount + 1)
@@ -471,7 +485,7 @@ export class TaskManager {
 
     if (autoSwitch) {
       task.status = 'paused'
-      task.message = `速度持续偏低，正在自动切换节点（${this.autoSwitches.get(task.id) || 1}/3）`
+      task.message = `速度持续偏低，正在自动切换节点（${this.autoSwitches.get(task.id) || 1}/${maxAutoSwitch}）`
       task.speedBps = 0
       this.emit(task, true)
       setTimeout(() => {
@@ -602,6 +616,11 @@ export class TaskManager {
           this.emit(task)
         }
       })
+
+      const finalSize = fs.statSync(file.localPath).size
+      if (file.size > 0 && finalSize !== file.size) {
+        throw new Error(`文件大小不一致：期望 ${file.size}，实际 ${finalSize}`)
+      }
 
       file.status = 'done'
       file.downloaded = file.size || file.downloaded

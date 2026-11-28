@@ -377,6 +377,8 @@ export async function downloadFile(options: DownloadFileOptions): Promise<void> 
     await handle.close()
     const finalSize = await statSize(partPath)
     if (finalSize !== total) throw new Error(`下载大小不匹配：期望 ${total}，实际 ${finalSize}`)
+    const unfinished = currentMeta.chunks.filter((chunk) => !chunk.done)
+    if (unfinished.length) throw new Error(`下载未完成：还有 ${unfinished.length} 个分片，请重试`)
     metaClosed = true
     await metaSaveChain
     await finalize(partPath, options.destPath)
