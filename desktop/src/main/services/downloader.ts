@@ -357,7 +357,7 @@ export async function downloadFile(options: DownloadFileOptions): Promise<void> 
       }
     }
 
-    const workerCount = Math.min(Math.max(1, options.connections), pending.length)
+    const workerCount = Math.min(Math.max(1, options.connections), pending.length, 512)
     try {
       await Promise.all(Array.from({ length: workerCount }, () => worker()))
     } catch (error) {

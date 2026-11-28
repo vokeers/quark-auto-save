@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { PublicConfig, Task, TaskFile } from '../../../shared/types'
 import { Badge, Button, Card, EmptyState, ProgressBar, useToast } from '../components/ui'
 import { Icon } from '../components/Icons'
@@ -50,6 +50,11 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
   const [filter, setFilter] = useState<'all' | 'active' | 'done'>('all')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState<Set<string>>(new Set())
+  const [connDraft, setConnDraft] = useState(String(connections))
+
+  useEffect(() => {
+    setConnDraft(String(connections))
+  }, [connections])
 
   const filtered = tasks.filter((task) => {
     if (filter === 'active') return ACTIVE_STATUSES.includes(task.status) || task.status === 'paused'
@@ -99,6 +104,16 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
       },
       `已调整为 ${value} 连接`
     )
+  }
+  const applyConnections = (task: Task): void => {
+    const raw = Number(connDraft)
+    if (!connDraft.trim() || !Number.isFinite(raw) || raw < 1) {
+      toast('请输入不小于 1 的连接数', 'warn')
+      return
+    }
+    const value = Math.round(raw)
+    if (value === connections) return
+    adjustConnections(task, value)
   }
   const optimize = (task: Task): void => {
     void withBusy(
@@ -227,20 +242,25 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
                           <Button size="sm" variant="ghost" icon="refresh" disabled={isBusy} onClick={() => switchNode(task)}>
                             换节点
                           </Button>
-                          <select
-                            className="input select"
-                            style={{ width: 96 }}
-                            value={connections}
-                            disabled={isBusy}
-                            title="每文件连接数；运行中调整会重启连接，已下载分片保留"
-                            onChange={(event) => adjustConnections(task, Number(event.target.value))}
-                          >
-                            {[1, 4, 8, 16, 24, 32, 48, 64].map((value) => (
-                              <option key={value} value={value}>
-                                {value} 连接
-                              </option>
-                            ))}
-                          </select>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <input
+                              className="input"
+                              style={{ width: 64 }}
+                              type="number"
+                              min={1}
+                              value={connDraft}
+                              disabled={isBusy}
+                              title="每文件连接数（任意正整数，实际并发受分块数限制）；运行中调整会重启连接，已下载分片保留"
+                              onChange={(event) => setConnDraft(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') applyConnections(task)
+                              }}
+                            />
+                            <span className="muted">连接</span>
+                            <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => applyConnections(task)}>
+                              应用
+                            </Button>
+                          </div>
                         </>
                       ) : null}
                       {task.status === 'paused' || task.status === 'partial' || task.status === 'canceled' ? (

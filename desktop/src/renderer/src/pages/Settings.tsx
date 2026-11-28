@@ -49,7 +49,7 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
         download: {
           root: root.trim(),
           fileConcurrency: Number(fileConcurrency),
-          connections: Number(connections),
+          connections: Math.max(1, Math.round(Number(connections) || 32)),
           deleteMode
         },
         app: {
@@ -111,14 +111,14 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
             </label>
             <label className="field">
               <span className="field-label">每文件连接数</span>
-              <select className="input select" value={connections} onChange={(event) => setConnections(Number(event.target.value))}>
-                {[1, 4, 8, 16, 24, 32, 48, 64].map((value) => (
-                  <option key={value} value={value}>
-                    {value} 线程
-                  </option>
-                ))}
-              </select>
-              <span className="field-hint">普通账号被按连接限速，连接越多总速度越高；实测 48 线程最稳，64 线程略降。</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                value={connections}
+                onChange={(event) => setConnections(Number(event.target.value))}
+              />
+              <span className="field-hint">任意正整数。普通账号按连接限速，连接越多总速度越高；建议先试 48，过高可能触发夸克风控。运行中的任务请到任务页调整。</span>
             </label>
           </div>
 

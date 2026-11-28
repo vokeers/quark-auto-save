@@ -761,7 +761,7 @@ export class TaskManager {
 
   async adjustConnections(id: string, connections: number): Promise<Task> {
     const task = this.get(id)
-    const value = Math.min(64, Math.max(1, Math.round(Number(connections) || 0)))
+    const value = Math.max(1, Math.round(Number(connections) || 0))
     this.config.patch({ download: { connections: value } })
     logger.info('任务', `调整「${task.title}」连接数为 ${value}`)
     if (task.status === 'downloading') {
