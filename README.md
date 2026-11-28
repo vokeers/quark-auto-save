@@ -57,8 +57,8 @@ npm run dist
 
 产物在 `desktop/release/`：
 
-- `QuarkPilot-0.1.6-x64.exe`：NSIS 安装版
-- `QuarkPilot-0.1.6-portable.exe`：免安装版
+- `QuarkPilot-0.1.7-x64.exe`：NSIS 安装版
+- `QuarkPilot-0.1.7-portable.exe`：免安装版
 - `win-unpacked/QuarkPilot.exe`：解包目录，可直接运行
 
 > 打包脚本已内置 npmmirror 镜像环境变量；如果 Electron/NSIS 下载仍失败，请检查网络或手动设置
@@ -80,15 +80,32 @@ npm run dist
 
 ## 配置签到（重要）
 
-夸克签到走的是**手机端接口**，PC 端 CK 本身无法签到。需要额外抓包：
+夸克签到走的是**手机端接口**，只认 `kps / sign / vcode` 三个参数。这不是本客户端的限制：参考项目
+`Cp0204/quark-auto-save` 的 `do_sign()` 第一行就是 `if not account.mparam: 跳过签到`，参数同样是从 CK 里正则提取出来的。
+PC 网页端 CK 里只有 `__kps / __ktd / __uid`，与这三个参数不是一回事，无法替代。
 
-1. 手机打开夸克 App → 会员中心 → 每日福利。
-2. 用 ProxyPin / Mitmproxy / Fiddler 抓包。
-3. 找到 `drive-m.quark.cn/1/clouddrive/capacity/growth/info` 的 GET 请求。
-4. 复制 URL 里的 `kps`、`sign`、`vcode`，填到客户端「每日签到」。
-5. 点击「立即签到」验证；成功后打开「打开客户端自动签到」。
+因此有两种方式：
 
-签到参数和 CK 一样会过期，失败时重新抓包即可。
+1. **直接复用能签到的完整 CK**：把参考项目里那份带 `kps= / sign= / vcode=` 的 CK 整体粘贴到「夸克 CK」保存，
+   客户端会自动从中提取参数（0.1.7 起徽标会直接显示「参数已配置」）。
+2. **手机端抓包**：手机打开夸克 App → 会员中心 → 每日福利 → 用 ProxyPin / Mitmproxy / Fiddler 抓包，
+   找到 `drive-m.quark.cn/1/clouddrive/capacity/growth/info` 的 GET 请求，把 URL 里的 `kps`、`sign`、`vcode`
+   填到「每日签到」三个输入框。
+
+填好后点「立即签到」验证，成功后再打开「打开客户端自动签到」。参数和 CK 一样会过期，失败时重新获取即可。
+
+判定规则（界面上一眼可见）：
+
+| 状态 | 徽标 | 说明 |
+|---|---|---|
+| 参数齐备（来自 CK 或手动填写） | 参数已配置 | 可以签到，自动签到会按设定时间执行 |
+| 只有 PC 端 CK | PC 端 CK 无法签到 | 上方会出现黄色提示，说明缺少移动端参数 |
+| 都没有 | 参数未配置 | 连 CK 都还没配置 |
+
+本机实测（同一账号、同一 CK）：直接调 `drive-m.quark.cn/.../growth/info` 返回
+`401 require login [guest]`；改用 `drive-pc.quark.cn` 同路径返回 `200` 但 `data: {}`；
+给 `drive-m` 带上 PC Cookie 仍然 401。即接口只认同参数，不认 PC 会话。
+
 
 ---
 
@@ -191,6 +208,7 @@ desktop/
 
 | 版本 | 主要内容 |
 |---|---|
+| 0.1.7 | 签到参数可从完整 CK 自动提取（kps / sign / vcode）；界面区分「参数已配置 / PC 端 CK 无法签到」；签到接口返回空数据时不再误报成功；签到成功后回读最新容量 |
 | 0.1.6 | 任务页与概览显示预计剩余时间（ETA），按实时速度计算 |
 | 0.1.5 | 线程数改为自由输入任意正整数（实际并发受分块数与 512 安全上限限制） |
 | 0.1.4 | 任务页可手动选择连接数；运行中调整会重启连接并保留分片 |
@@ -231,7 +249,8 @@ desktop/
 | 自由线程数 | 输入 96 连接生效，实测 769 KB/s，进度不回退 |
 | ETA 显示 | 任务页显示「预计剩余 14 分 6 秒」，按实时速度计算 |
 | PanHub 限流 | 旧票据 429 时自动换匿名票据重试；搜索「红果」返回 96 条，解析成功 |
-| 签到 | 未验证真实签到（缺少手机端 kps/sign/vcode） |
+| 签到接口 | PC 端 CK 直调 `drive-m` 的 `growth/info` 返回 `401 require login [guest]`；`drive-pc` 同路径 `200` 但 `data: {}`；带上 PC Cookie 请求 `drive-m` 仍 401 |
+| 签到参数识别 | 含 `kps/sign/vcode` 的完整 CK 可正确提取（带 `-` 的 vcode 完整保留），PC 端 `__kps` 不会误匹配 |
 
 ---
 

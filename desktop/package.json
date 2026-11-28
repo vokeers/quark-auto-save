@@ -1,6 +1,6 @@
 {
   "name": "quarkpilot",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "夸克网盘搜索、转存、下载、自动签到桌面客户端",
   "main": "./out/main/index.js",
   "author": "QuarkPilot",

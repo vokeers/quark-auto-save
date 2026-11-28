@@ -10,6 +10,7 @@ import type {
   RuntimeConfig,
   ThemeMode
 } from '../shared/types'
+import { hasCompleteSignParams, resolveSignParams } from './services/signParams'
 
 const ENC_PREFIX = 'enc:'
 const PLAIN_PREFIX = 'plain:'
@@ -204,7 +205,7 @@ export class ConfigStore {
         useCapacity: c.account.useCapacity
       },
       checkin: {
-        configured: Boolean(c.checkin.kps && c.checkin.sign && c.checkin.vcode),
+        configured: hasCompleteSignParams(resolveSignParams(c.checkin, c.account.cookie)),
         auto: c.checkin.auto,
         time: c.checkin.time,
         lastDate: c.checkin.lastDate,

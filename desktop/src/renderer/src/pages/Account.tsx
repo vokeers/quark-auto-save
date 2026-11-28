@@ -101,13 +101,16 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
 
   const nickname = info?.nickname || config.account.nickname
   const member = memberLabel(config.account.memberType)
+  const cookieKind = signStatus?.cookieKind ?? 'none'
+  const signReady = config.checkin.configured
+  const signBadgeText = signReady ? '参数已配置' : cookieKind === 'pc' ? 'PC 端 CK 无法签到' : '参数未配置'
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1>账号与签到</h1>
-          <p>CK 用于转存和下载；签到参数用于每日领取空间。两者独立保存、独立校验。</p>
+          <p>CK 用于转存和下载；若 CK 中包含 kps / sign / vcode，客户端会自动用于签到，也可在下方单独填写。</p>
         </div>
       </div>
 
@@ -171,13 +174,22 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
 
         <Card
           title="每日签到"
-          subtitle="夸克签到需要手机端抓包参数，PC 端 CK 无法签到"
+          subtitle="签到参数可从完整 CK 自动识别，也可手动填写"
           actions={
-            <Badge tone={config.checkin.configured ? 'success' : 'warn'} dot>
-              {config.checkin.configured ? '参数已配置' : '参数未配置'}
+            <Badge tone={signReady ? 'success' : 'warn'} dot>
+              {signBadgeText}
             </Badge>
           }
         >
+          {cookieKind === 'pc' ? (
+            <div className="notice notice-warn">
+              <Icon name="alert" size={16} />
+              <span>
+                当前 CK 来自 PC 网页端，不含移动端签到参数（kps / sign / vcode）。夸克签到接口只认这三个参数，参考项目同样是从 CK
+                中提取它们、缺失就跳过签到。请粘贴能签到的那份完整 CK，或在下方手动填写三个参数。
+              </span>
+            </div>
+          ) : null}
           <div className="form-grid">
             <TextInput
               label="kps"
@@ -214,7 +226,7 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
             <Button variant="primary" icon="check" loading={saving} onClick={() => void saveSign()}>
               保存签到设置
             </Button>
-            <Button variant="outline" icon="spark" loading={signing} disabled={!config.checkin.configured && !(kps && sign && vcode)} onClick={() => void signNow()}>
+            <Button variant="outline" icon="spark" loading={signing} onClick={() => void signNow()}>
               立即签到
             </Button>
             {config.checkin.configured ? (
@@ -235,7 +247,7 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
 
       <Card
         title="如何获取签到参数"
-        subtitle="只有手机端抓包才能拿到 kps / sign / vcode"
+        subtitle="优先从完整 CK 自动识别，也可手机端抓包"
         actions={
           <Button size="sm" variant="ghost" icon="chevron" onClick={() => setShowHelp((value) => !value)}>
             {showHelp ? '收起' : '展开'}
@@ -243,17 +255,24 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
         }
       >
         {showHelp ? (
-          <ol className="help-list">
-            <li>在手机上打开夸克 App，进入「会员中心 → 每日福利」。</li>
-            <li>用 ProxyPin / Mitmproxy / Fiddler 抓包，找到域名 `drive-m.quark.cn` 的请求。</li>
-            <li>筛选路径为 `/1/clouddrive/capacity/growth/info` 的 GET 请求。</li>
-            <li>复制 URL 里的 `kps`、`sign`、`vcode` 三个参数，填到上方对应输入框。</li>
-            <li>点击「立即签到」验证；成功后再打开「自动签到」。</li>
-          </ol>
+          <>
+            <p className="muted">
+              参考项目 quark-auto-save 的做法是把 kps / sign / vcode 三个字段附在 CK 后面。把那份完整 CK
+              整体粘贴到上方 CK 输入框并保存，客户端会自动识别签到参数，无需再单独填写。
+            </p>
+            <ol className="help-list">
+              <li>方式一：确认参考项目里能签到的完整 CK（包含 kps / sign / vcode 字段），整体粘贴到上方 CK 框并校验保存。</li>
+              <li>方式二：手机打开夸克 App → 会员中心 → 每日福利，用 ProxyPin / Mitmproxy / Fiddler 抓包。</li>
+              <li>找到 `drive-m.quark.cn/1/clouddrive/capacity/growth/info` 的 GET 请求。</li>
+              <li>复制 URL 里的 `kps`、`sign`、`vcode`，填到上方对应输入框。</li>
+              <li>点击「立即签到」验证；成功后再打开「自动签到」。</li>
+            </ol>
+          </>
         ) : (
           <p className="muted">
-            当前 CK 是 PC 端 Cookie，只能转存和下载。签到走的是手机端接口，需要额外的 kps / sign / vcode。
-            没有这三个参数时，客户端不会假装签到成功。
+            把含 kps / sign / vcode 的完整 CK 粘贴到上方即可自动识别；也可以手动填写三个参数。
+            参考项目 quark-auto-save 的 do_sign 同样先判断这三个参数，缺失就跳过签到（打印「移动端参数未设置」），
+            所以只有 PC 端 CK 时任何客户端都无法签到。
           </p>
         )}
         <div className="notice notice-warn">

@@ -205,8 +205,12 @@ export interface LogLine {
   message: string
 }
 
+/** 签到参数来源判定：ready=参数齐备 / pc=只有 PC 端 CK / none=都没有 */
+export type SignCookieKind = 'ready' | 'pc' | 'none'
+
 export interface SignStatus {
   configured: boolean
+  cookieKind: SignCookieKind
   auto: boolean
   time: string
   lastDate: string
