@@ -4,6 +4,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type {
+  CloudCleanupResult,
   PowerAction,
   ShutdownState,
   Task,
@@ -44,6 +45,7 @@ interface FlattenedFile {
 const MAX_FILES = 5000
 const MAX_DEPTH = 24
 const MAX_TASKS = 200
+const CACHE_ROOT_PATH = '/QuarkPilot缓存'
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 /** 允许「清空云端和本地」的状态：运行中的任务必须先暂停或结束 */
 const CLEARABLE_STATUSES: TaskStatus[] = ['paused', 'downloaded', 'completed', 'partial', 'failed', 'canceled']
@@ -1034,6 +1036,107 @@ export class TaskManager {
     }
   }
 
+  /** 永久清空 QuarkPilot 在夸克网盘中的临时缓存目录，并刷新容量信息。 */
+  async cleanCloudCache(): Promise<CloudCleanupResult> {
+    const runtime = this.config.get()
+    if (!runtime.account.cookie) throw new Error('请先配置夸克 CK')
+    if (this.running.size > 0 || this.tasks.some((task) => ACTIVE_STATUS_SET.has(task.status))) {
+      throw new Error('还有任务正在运行，请先暂停或等待结束后再清空云端缓存')
+    }
+
+    const client = new QuarkClient(runtime.account.cookie)
+    let beforeUsed = runtime.account.useCapacity
+    let totalCapacity = runtime.account.totalCapacity
+    try {
+      const before = await client.memberInfo()
+      beforeUsed = before.useCapacity
+      totalCapacity = before.totalCapacity
+    } catch {
+      // 容量读取失败不影响清理
+    }
+
+    const fids = new Set<string>()
+    let rootFid = ''
+    try {
+      const roots = await client.pathList([CACHE_ROOT_PATH])
+      rootFid = roots.find((item) => item.file_path === CACHE_ROOT_PATH)?.fid || roots[0]?.fid || ''
+      if (rootFid) {
+        const children = await client.listDir(rootFid)
+        for (const child of children) fids.add(child.fid)
+      }
+    } catch (error) {
+      logger.warn('云端清理', `读取临时缓存目录失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    for (const task of this.tasks) {
+      if (task.cloudDirFid) fids.add(task.cloudDirFid)
+    }
+
+    let deletedCount = 0
+    let failedCount = 0
+    const failures: string[] = []
+    for (const fid of fids) {
+      try {
+        await client.deleteCloudDir(fid, true)
+        deletedCount += 1
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/已经删除|不存在|not found/i.test(message)) {
+          deletedCount += 1
+        } else {
+          failedCount += 1
+          failures.push(message)
+        }
+      }
+    }
+    if (rootFid) {
+      try {
+        await client.deleteCloudDir(rootFid, true)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!/已经删除|不存在|not found/i.test(message)) {
+          failedCount += 1
+          failures.push(message)
+        }
+      }
+    }
+
+    for (const task of this.tasks) {
+      if (!task.cloudDirFid) continue
+      task.cloudDirFid = undefined
+      task.message =
+        task.status === 'failed'
+          ? '云端缓存已清空。可重试；若仍提示空间不足，请清理其他网盘文件或扩容。'
+          : '云端缓存已清空'
+      this.emit(task, true)
+    }
+
+    let afterUsed = beforeUsed
+    try {
+      const after = await client.memberInfo()
+      afterUsed = after.useCapacity
+      totalCapacity = after.totalCapacity
+      this.config.setAccountInfo(
+        runtime.account.nickname,
+        after.memberType || runtime.account.memberType,
+        after.totalCapacity,
+        after.useCapacity
+      )
+    } catch {
+      // 容量数字可能延迟更新，失败时保留清理前值
+    }
+
+    this.persistNow()
+    logger.info('云端清理', `已永久清理 ${deletedCount} 个云端缓存目录${failedCount ? `，${failedCount} 个失败` : ''}`)
+    if (failures.length) logger.warn('云端清理', `部分缓存删除失败：${failures.slice(0, 3).join('；')}`)
+    return {
+      deletedCount,
+      failedCount,
+      beforeUsed,
+      afterUsed,
+      totalCapacity,
+      freedBytes: Math.max(0, beforeUsed - afterUsed)
+    }
+  }
   /** 清空已结束/已暂停任务的云端缓存、本地文件和任务记录 */
   async clearCloudAndLocal(id: string): Promise<TaskClearResult> {
     const task = this.get(id)

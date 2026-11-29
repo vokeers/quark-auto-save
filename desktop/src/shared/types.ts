@@ -344,6 +344,15 @@ export interface TaskClearResult {
   localDeleted: boolean
 }
 
+export interface CloudCleanupResult {
+  deletedCount: number
+  failedCount: number
+  beforeUsed: number
+  afterUsed: number
+  totalCapacity: number
+  freedBytes: number
+}
+
 export interface LogLine {
   id: string
   time: string
@@ -410,6 +419,7 @@ export interface IpcApi {
     switchNode: (id: string) => Promise<Task>
     deleteCloud: (id: string) => Promise<Task>
     clearCloudAndLocal: (id: string) => Promise<TaskClearResult>
+    cleanCloudCache: () => Promise<CloudCleanupResult>
     openFolder: (id: string) => Promise<void>
     remove: (id: string) => Promise<void>
   }

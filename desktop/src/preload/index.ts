@@ -46,6 +46,7 @@ const api: IpcApi = {
     switchNode: (id) => invoke('tasks:switchNode', id),
     deleteCloud: (id) => invoke('tasks:deleteCloud', id),
     clearCloudAndLocal: (id) => invoke('tasks:clear', id),
+    cleanCloudCache: () => invoke('tasks:cleanCloudCache'),
     openFolder: (id) => invoke('tasks:openFolder', id),
     remove: (id) => invoke('tasks:remove', id)
   },

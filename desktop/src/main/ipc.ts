@@ -247,6 +247,7 @@ export function registerIpc(options: {
   ipcMain.handle('tasks:switchNode', (_event, id: string) => tasks.switchNode(String(id)))
   ipcMain.handle('tasks:deleteCloud', (_event, id: string) => tasks.deleteCloud(String(id)))
   ipcMain.handle('tasks:clear', (_event, id: string) => tasks.clearCloudAndLocal(String(id)))
+  ipcMain.handle('tasks:cleanCloudCache', () => tasks.cleanCloudCache())
 
   ipcMain.handle('tasks:openFolder', async (_event, id: string) => {
     const task = tasks.get(String(id))

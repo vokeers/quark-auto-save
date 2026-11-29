@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { AppInfo, DeleteMode, PowerAction, PublicConfig, ThemeMode } from '../../../shared/types'
 import { Badge, Button, Card, TextInput, Switch, useToast } from '../components/ui'
 import { Icon } from '../components/Icons'
-import { formatDateTime } from '../utils'
+import { formatBytes, formatDateTime } from '../utils'
 
 interface SettingsPageProps {
   config: PublicConfig
@@ -31,6 +31,7 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
   const [magnetBlockAdult, setMagnetBlockAdult] = useState(config.magnet.blockAdult)
   const [saving, setSaving] = useState(false)
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+  const [cleaningCloud, setCleaningCloud] = useState(false)
 
   useEffect(() => {
     setRoot(config.download.root)
@@ -111,6 +112,33 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
     }
   }
 
+  const cleanCloudCache = async (): Promise<void> => {
+    if (
+      !window.confirm(
+        '确定永久清空 QuarkPilot 的云端临时缓存吗？\n会删除 /QuarkPilot缓存 下的内容及对应回收站记录，不会删除你网盘中的其他文件。'
+      )
+    ) {
+      return
+    }
+    setCleaningCloud(true)
+    try {
+      const result = await window.api.tasks.cleanCloudCache()
+      const updated = await window.api.config.get()
+      onConfigChanged(updated)
+      if (result.failedCount > 0) {
+        toast(`${result.failedCount} 个缓存目录清理失败，请查看运行日志`, 'error')
+      } else if (result.deletedCount === 0) {
+        toast('未发现 QuarkPilot 云端缓存', 'info')
+      } else {
+        const freed = result.freedBytes > 0 ? `，释放 ${formatBytes(result.freedBytes)}` : ''
+        toast(`已永久清理 ${result.deletedCount} 个云端缓存目录${freed}`, 'success')
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setCleaningCloud(false)
+    }
+  }
   return (
     <div className="page">
       <div className="page-head">
@@ -275,6 +303,33 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
         </Card>
       </div>
 
+      <Card title="云端缓存清理" subtitle="永久清理 QuarkPilot 在夸克网盘创建的临时缓存">
+        <div className="settings-row">
+          <div>
+            <strong>QuarkPilot 临时缓存</strong>
+            <span>
+              将永久删除 <code>/QuarkPilot缓存</code> 下的全部内容及对应回收站记录，立即释放容量；不会删除你网盘中的其他文件。
+            </span>
+            {config.account.totalCapacity > 0 ? (
+              <span>
+                当前已用 {formatBytes(config.account.useCapacity)} / 总容量 {formatBytes(config.account.totalCapacity)}
+              </span>
+            ) : null}
+          </div>
+          <Button
+            variant="danger"
+            icon="broom"
+            loading={cleaningCloud}
+            onClick={() => void cleanCloudCache()}
+          >
+            一键清空云端缓存
+          </Button>
+        </div>
+        <div className="notice notice-warn">
+          <Icon name="alert" size={16} />
+          <span>运行中的任务需要先暂停；删除后的云端转存内容无法恢复。</span>
+        </div>
+      </Card>
       <Card title="网盘搜索源" subtitle="PanHub 为第三方聚合搜索，接口可能变化">
         <TextInput
           label="PanHub 地址"
