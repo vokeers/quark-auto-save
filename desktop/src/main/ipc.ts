@@ -6,6 +6,7 @@ import type { TaskManager } from './services/taskManager'
 import type { MagnetSite } from './services/magnetSite'
 import type { TorrentManager } from './services/torrentManager'
 import { PanHubClient } from './services/panhub'
+import { quarkQrLogin } from './services/quarkQrLogin'
 import { QuarkClient } from './services/quark'
 import { logger } from './logger'
 import type {
@@ -136,6 +137,25 @@ export function registerIpc(options: {
     if (error) throw new Error(error)
   })
 
+  ipcMain.handle('account:qrStart', () => quarkQrLogin.start())
+  ipcMain.handle('account:qrPoll', async (_event, sessionId: string) => {
+    const result = await quarkQrLogin.poll(String(sessionId))
+    if (result.status === 'confirmed' && result.account && result.cookie) {
+      config.patch({ account: { cookie: result.cookie } })
+      config.setAccountInfo(
+        result.account.nickname,
+        result.account.memberType || 'NORMAL',
+        Number(result.account.totalCapacity) || 0,
+        Number(result.account.useCapacity) || 0
+      )
+      send('account:update', config.publicConfig().account)
+      return { status: result.status, account: result.account }
+    }
+    return { status: result.status, account: result.account, message: result.message }
+  })
+  ipcMain.handle('account:qrCancel', (_event, sessionId: string) => {
+    quarkQrLogin.cancel(String(sessionId))
+  })
   ipcMain.handle('account:verify', async (_event, cookie?: string) => {
     const input = typeof cookie === 'string' ? cookie.trim() : ''
     const cookieValue = input || config.get().account.cookie

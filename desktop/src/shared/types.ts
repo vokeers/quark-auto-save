@@ -384,6 +384,17 @@ export interface SignResult {
   signRewardTotal?: number
 }
 
+export interface QrLoginSession {
+  sessionId: string
+  imageDataUrl: string
+  expiresAt: number
+}
+
+export interface QrLoginPollResult {
+  status: 'waiting' | 'confirmed' | 'expired' | 'error'
+  account?: AccountInfo
+  message?: string
+}
 export interface AppInfo {
   version: string
   userData: string
@@ -399,6 +410,9 @@ export interface IpcApi {
   }
   account: {
     verify: (cookie?: string) => Promise<AccountInfo>
+    qrStart: () => Promise<QrLoginSession>
+    qrPoll: (sessionId: string) => Promise<QrLoginPollResult>
+    qrCancel: (sessionId: string) => Promise<void>
   }
   panhub: {
     search: (keyword: string) => Promise<string>

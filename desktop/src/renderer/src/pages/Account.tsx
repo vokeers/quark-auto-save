@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { AccountInfo, PublicConfig, SignStatus } from '../../../shared/types'
-import { Badge, Button, Card, KeyValue, TextArea, TextInput, Switch, useToast } from '../components/ui'
+import type { AccountInfo, PublicConfig, QrLoginSession, SignStatus } from '../../../shared/types'
+import { Badge, Button, Card, KeyValue, Modal, TextArea, TextInput, Switch, useToast } from '../components/ui'
 import { Icon } from '../components/Icons'
 import { formatBytes, formatDateTime, memberLabel } from '../utils'
 
@@ -14,6 +14,9 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
   const toast = useToast()
   const [cookie, setCookie] = useState('')
   const [verifying, setVerifying] = useState(false)
+  const [qrLoggingIn, setQrLoggingIn] = useState(false)
+  const [qrSession, setQrSession] = useState<QrLoginSession | null>(null)
+  const [qrStatus, setQrStatus] = useState('')
   const [info, setInfo] = useState<AccountInfo | null>(null)
   const [kps, setKps] = useState('')
   const [sign, setSign] = useState('')
@@ -44,6 +47,58 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
     }
   }
 
+  const startQrLogin = async (): Promise<void> => {
+    setQrLoggingIn(true)
+    try {
+      if (qrSession) await window.api.account.qrCancel(qrSession.sessionId)
+      const session = await window.api.account.qrStart()
+      setQrSession(session)
+      setQrStatus('等待扫码')
+      toast('请使用夸克 App 扫描二维码', 'info')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setQrLoggingIn(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!qrSession) return undefined
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const sessionId = qrSession.sessionId
+
+    const poll = async (): Promise<void> => {
+      try {
+        const result = await window.api.account.qrPoll(sessionId)
+        if (cancelled) return
+        if (result.status === 'confirmed' && result.account) {
+          setInfo(result.account)
+          setCookie('')
+          onConfigChanged(await window.api.config.get())
+          setQrSession(null)
+          setQrStatus('')
+          toast(`扫码登录成功：${result.account.nickname}`, 'success')
+          return
+        }
+        if (result.status === 'expired' || result.status === 'error') {
+          setQrStatus(result.message || (result.status === 'expired' ? '二维码已过期' : '登录失败'))
+          return
+        }
+        setQrStatus('等待手机确认')
+        timer = setTimeout(() => void poll(), 1500)
+      } catch (error) {
+        if (!cancelled) setQrStatus(error instanceof Error ? error.message : String(error))
+      }
+    }
+
+    void poll()
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+      void window.api.account.qrCancel(sessionId)
+    }
+  }, [qrSession, onConfigChanged])
   const saveSign = async (): Promise<void> => {
     setSaving(true)
     try {
@@ -117,7 +172,7 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
       <div className="grid grid-2">
         <Card
           title="夸克 CK"
-          subtitle="从浏览器登录 pan.quark.cn 后复制完整 Cookie"
+          subtitle="推荐扫码登录自动获取，也可从浏览器复制完整 Cookie"
           actions={<Badge tone={config.account.cookieSet ? 'success' : 'warn'} dot>{config.account.cookieSet ? '已配置' : '未配置'}</Badge>}
         >
           <div className="account-row">
@@ -159,7 +214,10 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
             hint="必须包含 __pus、__puus 等登录字段；不要只粘贴 __pus。"
           />
           <div className="row-actions">
-            <Button variant="primary" icon="shield" loading={verifying} onClick={() => void verify()}>
+            <Button variant="primary" icon="qr" loading={qrLoggingIn} onClick={() => void startQrLogin()}>
+              扫码登录获取 CK
+            </Button>
+            <Button variant="outline" icon="shield" loading={verifying} onClick={() => void verify()}>
               校验并保存
             </Button>
             <Button
@@ -291,6 +349,28 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
           <span>签到参数和 CK 一样会过期。若签到失败，请重新抓包获取最新参数。</span>
         </div>
       </Card>
+      <Modal
+        open={Boolean(qrSession)}
+        title="夸克扫码登录"
+        onClose={() => setQrSession(null)}
+        footer={
+          <>
+            <Button variant="outline" icon="refresh" onClick={() => void startQrLogin()}>
+              重新生成二维码
+            </Button>
+            <Button variant="primary" onClick={() => setQrSession(null)}>
+              关闭
+            </Button>
+          </>
+        }
+      >
+        <div className="qr-login-panel">
+          {qrSession ? <img className="qr-login-image" src={qrSession.imageDataUrl} alt="夸克登录二维码" /> : null}
+          <strong>{qrStatus || '等待扫码'}</strong>
+          <span>打开夸克 App，使用扫一扫，并在手机上确认登录。</span>
+          <span className="muted">二维码约 5 分钟有效，登录成功后会自动校验并保存 CK。</span>
+        </div>
+      </Modal>
     </div>
   )
 }

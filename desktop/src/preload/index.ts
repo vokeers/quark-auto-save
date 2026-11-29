@@ -25,7 +25,10 @@ const api: IpcApi = {
     openUserData: () => invoke('config:openUserData')
   },
   account: {
-    verify: (cookie) => invoke('account:verify', cookie)
+    verify: (cookie) => invoke('account:verify', cookie),
+    qrStart: () => invoke('account:qrStart'),
+    qrPoll: (sessionId) => invoke('account:qrPoll', sessionId),
+    qrCancel: (sessionId) => invoke('account:qrCancel', sessionId)
   },
   panhub: {
     search: (keyword) => invoke('panhub:search', keyword),

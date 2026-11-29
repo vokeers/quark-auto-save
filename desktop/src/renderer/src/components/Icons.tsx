@@ -9,6 +9,7 @@ export type IconName =
   | 'logs'
   | 'folder'
   | 'play'
+  | 'qr'
   | 'pause'
   | 'stop'
   | 'trash'
@@ -76,6 +77,14 @@ const paths: Record<IconName, ReactNode> = {
     </>
   ),
   play: <path d="M8 5.5v13l11-6.5z" />,
+  qr: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <path d="M14 14h3v3h-3zM19 19h2v2h-2zM19 14h2" />
+    </>
+  ),
   pause: (
     <>
       <path d="M9 5v14M15 5v14" />
