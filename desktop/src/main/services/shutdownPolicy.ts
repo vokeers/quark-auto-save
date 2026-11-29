@@ -1,4 +1,4 @@
-import type { Task, TaskStatus } from '../../shared/types'
+import type { PowerAction, Task, TaskStatus } from '../../shared/types'
 
 /** 仍在占用下载队列的状态 */
 const ACTIVE_STATUSES: TaskStatus[] = ['created', 'saving', 'listing', 'downloading', 'downloaded', 'deleting']
@@ -30,4 +30,36 @@ export function evaluateShutdown(
   if (tasks.some((task) => BLOCKED_STATUS_SET.has(task.status))) return 'blocked'
   if (!tasks.some((task) => task.status === 'completed')) return 'no-completed'
   return 'ok'
+}
+
+export interface PowerPlan {
+  /** true 表示用系统原生倒计时（shutdown /t），可用 shutdown /a 撤销 */
+  nativeDelay: boolean
+  command: string
+  args: string[]
+}
+
+const SLEEP_SCRIPT =
+  'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend, $false, $false)'
+
+/** 把「关机 / 睡眠 / 休眠」翻译成可执行的命令 */
+export function buildPowerPlan(action: PowerAction, delaySeconds: number): PowerPlan {
+  const seconds = Math.max(0, Math.min(3600, Math.round(delaySeconds)))
+  if (action === 'shutdown') {
+    return { nativeDelay: true, command: 'shutdown', args: ['/s', '/t', String(seconds)] }
+  }
+  if (action === 'hibernate') {
+    return { nativeDelay: false, command: 'shutdown', args: ['/h'] }
+  }
+  return {
+    nativeDelay: false,
+    command: 'powershell.exe',
+    args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', SLEEP_SCRIPT]
+  }
+}
+
+export function powerActionLabel(action: PowerAction): string {
+  if (action === 'sleep') return '睡眠'
+  if (action === 'hibernate') return '休眠'
+  return '关机'
 }

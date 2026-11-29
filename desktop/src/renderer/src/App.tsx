@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import type { LogLine, PublicConfig, SignStatus, Task } from '../../shared/types'
+import type { LogLine, PowerAction, PublicConfig, ShutdownState, SignStatus, Task } from '../../shared/types'
 import { Button, Spinner, ToastProvider, useToast } from './components/ui'
 import { Icon, type IconName } from './components/Icons'
 import { Dashboard } from './pages/Dashboard'
@@ -29,6 +29,8 @@ const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   logs: { title: '运行日志', subtitle: '诊断与问题排查' }
 }
 
+const POWER_LABEL: Record<PowerAction, string> = { shutdown: '关机', sleep: '睡眠', hibernate: '休眠' }
+
 function AppShell(): ReactNode {
   const toast = useToast()
   const [page, setPage] = useState<Page>('dashboard')
@@ -37,7 +39,7 @@ function AppShell(): ReactNode {
   const [tasks, setTasks] = useState<Task[]>([])
   const [logs, setLogs] = useState<LogLine[]>([])
   const [signStatus, setSignStatus] = useState<SignStatus | null>(null)
-  const [shutdownAt, setShutdownAt] = useState<number | null>(null)
+  const [shutdown, setShutdown] = useState<ShutdownState | null>(null)
   const [clock, setClock] = useState(Date.now())
   const [ready, setReady] = useState(false)
   const [signing, setSigning] = useState(false)
@@ -85,7 +87,7 @@ function AppShell(): ReactNode {
         setSignStatus(nextSign)
         void window.api.system
           .shutdownState()
-          .then((state) => setShutdownAt(state?.executeAt ?? null))
+          .then((state) => setShutdown(state))
           .catch(() => undefined)
       } catch (error) {
         toast(error instanceof Error ? error.message : String(error), 'error')
@@ -123,7 +125,7 @@ function AppShell(): ReactNode {
     })
 
     const offShutdown = window.api.events.onShutdown((state) => {
-      setShutdownAt(state?.executeAt ?? null)
+      setShutdown(state)
     })
 
     return () => {
@@ -138,11 +140,11 @@ function AppShell(): ReactNode {
   }, [toast, refreshConfig, refreshSignStatus])
 
   useEffect(() => {
-    if (!shutdownAt) return undefined
+    if (!shutdown) return undefined
     setClock(Date.now())
     const timer = setInterval(() => setClock(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [shutdownAt])
+  }, [shutdown])
 
   useEffect(() => {
     if (!config) return undefined
@@ -167,8 +169,8 @@ function AppShell(): ReactNode {
   const cancelShutdown = async (): Promise<void> => {
     try {
       await window.api.system.cancelShutdown()
-      setShutdownAt(null)
-      toast('已取消自动关机', 'info')
+      setShutdown(null)
+      toast('已取消电源操作', 'info')
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     }
@@ -263,14 +265,15 @@ function AppShell(): ReactNode {
         </header>
 
         <div className="content">
-          {shutdownAt ? (
+          {shutdown ? (
             <div className="notice notice-warn shutdown-banner">
               <Icon name="alert" size={16} />
               <span>
-                全部任务已完成，系统将在 {Math.max(0, Math.ceil((shutdownAt - clock) / 1000))} 秒后自动关机。
+                全部任务已完成，系统将在 {Math.max(0, Math.ceil((shutdown.executeAt - clock) / 1000))} 秒后
+                {POWER_LABEL[shutdown.action]}。
               </span>
               <Button variant="outline" size="sm" onClick={() => void cancelShutdown()}>
-                取消关机
+                取消{POWER_LABEL[shutdown.action]}
               </Button>
             </div>
           ) : null}

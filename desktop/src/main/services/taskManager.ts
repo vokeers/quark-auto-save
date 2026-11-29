@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type {
   DeleteMode,
+  PowerAction,
   SelectedItem,
   ShutdownState,
   Task,
@@ -15,7 +16,7 @@ import type { ConfigStore } from '../config'
 import { logger } from '../logger'
 import { QuarkClient, QuarkError, type QuarkFileItem } from './quark'
 import { downloadFile } from './downloader'
-import { ACTIVE_STATUS_SET, evaluateShutdown, FINISHED_STATUS_SET } from './shutdownPolicy'
+import { ACTIVE_STATUS_SET, buildPowerPlan, evaluateShutdown, FINISHED_STATUS_SET, powerActionLabel } from './shutdownPolicy'
 
 interface TaskManagerOptions {
   config: ConfigStore
@@ -112,6 +113,8 @@ export class TaskManager {
   private persistTimer: NodeJS.Timeout | null = null
   private shutdownAt = 0
   private shutdownCheckTimer: NodeJS.Timeout | null = null
+  private powerTimer: NodeJS.Timeout | null = null
+  private scheduledAction: PowerAction | null = null
   private finishedThisSession = 0
   private readonly finishedTasks = new Set<string>()
 
@@ -124,20 +127,26 @@ export class TaskManager {
     this.load()
   }
 
-  /** 当前待执行的自动关机计划 */
+  /** 当前待执行的电源操作计划 */
   getShutdownState(): ShutdownState | null {
-    return this.shutdownAt ? { executeAt: this.shutdownAt } : null
+    return this.shutdownAt ? { executeAt: this.shutdownAt, action: this.scheduledAction ?? 'shutdown' } : null
   }
 
-  /** 取消已计划的关机（同时撤销 Windows 的关机倒计时） */
+  /** 取消已计划的电源操作（同时撤销 Windows 的关机倒计时） */
   cancelShutdown(reason?: string): void {
     if (this.shutdownCheckTimer) {
       clearTimeout(this.shutdownCheckTimer)
       this.shutdownCheckTimer = null
     }
+    if (this.powerTimer) {
+      clearTimeout(this.powerTimer)
+      this.powerTimer = null
+    }
     if (!this.shutdownAt) return
+    const action = this.scheduledAction
     this.shutdownAt = 0
-    if (process.platform === 'win32') {
+    this.scheduledAction = null
+    if (action === 'shutdown' && process.platform === 'win32') {
       try {
         const child = spawn('shutdown', ['/a'], { windowsHide: true })
         child.on('error', () => undefined)
@@ -146,12 +155,12 @@ export class TaskManager {
       }
     }
     this.onShutdown?.(null)
-    logger.info('系统', reason || '已取消自动关机')
+    logger.info('系统', reason || '已取消电源操作')
   }
 
   private noteStatusChange(task: Task): void {
     if (ACTIVE_STATUS_SET.has(task.status)) {
-      if (this.shutdownAt) this.cancelShutdown('检测到新的下载任务，已取消自动关机')
+      if (this.shutdownAt) this.cancelShutdown('检测到新的下载任务，已取消电源操作')
       return
     }
     if (!FINISHED_STATUS_SET.has(task.status)) return
@@ -181,32 +190,67 @@ export class TaskManager {
     })
     if (decision === 'blocked') {
       const blocked = this.tasks.filter((task) => task.status === 'paused' || task.status === 'partial' || task.status === 'failed')
-      logger.warn('系统', `还有 ${blocked.length} 个任务未成功（暂停/失败），已跳过自动关机`)
+      logger.warn('系统', `还有 ${blocked.length} 个任务未成功（暂停/失败），已跳过电源操作`)
       return
     }
     if (decision !== 'ok') return
 
+    const action = cfg.powerAction
+    const label = powerActionLabel(action)
     const delay = Math.max(0, Math.min(3600, Math.round(cfg.shutdownDelay)))
     if (process.platform !== 'win32') {
-      logger.warn('系统', '自动关机仅支持 Windows，已跳过')
+      logger.warn('系统', '电源操作仅支持 Windows，已跳过')
+      return
+    }
+    const plan = buildPowerPlan(action, delay)
+
+    if (plan.nativeDelay) {
+      this.shutdownAt = Date.now() + delay * 1000
+      this.scheduledAction = action
+      try {
+        const child = spawn(plan.command, plan.args, { windowsHide: true })
+        child.on('error', (error) => {
+          this.shutdownAt = 0
+          this.scheduledAction = null
+          this.onShutdown?.(null)
+          logger.warn('系统', `调用${label}命令失败：${error.message}`)
+        })
+      } catch (error) {
+        this.shutdownAt = 0
+        this.scheduledAction = null
+        this.onShutdown?.(null)
+        logger.warn('系统', `调用${label}命令失败：${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+      this.onShutdown?.(this.getShutdownState())
+      logger.info('系统', `全部任务已完成，${delay} 秒后${label}（可在界面取消）`)
+      return
+    }
+
+    // 睡眠 / 休眠：应用内倒计时，到点再执行系统命令
+    const fire = (): void => {
+      this.powerTimer = null
+      this.shutdownAt = 0
+      this.scheduledAction = null
+      this.onShutdown?.(null)
+      try {
+        const child = spawn(plan.command, plan.args, { windowsHide: true })
+        child.on('error', (error) => logger.warn('系统', `执行${label}失败：${error.message}`))
+      } catch (error) {
+        logger.warn('系统', `执行${label}失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+      logger.info('系统', `全部任务已完成，已执行${label}`)
+    }
+
+    if (delay === 0) {
+      fire()
       return
     }
     this.shutdownAt = Date.now() + delay * 1000
-    try {
-      const child = spawn('shutdown', ['/s', '/t', String(delay)], { windowsHide: true })
-      child.on('error', (error) => {
-        this.shutdownAt = 0
-        this.onShutdown?.(null)
-        logger.warn('系统', `调用关机命令失败：${error.message}`)
-      })
-    } catch (error) {
-      this.shutdownAt = 0
-      this.onShutdown?.(null)
-      logger.warn('系统', `调用关机命令失败：${error instanceof Error ? error.message : String(error)}`)
-      return
-    }
+    this.scheduledAction = action
+    this.powerTimer = setTimeout(fire, delay * 1000)
     this.onShutdown?.(this.getShutdownState())
-    logger.info('系统', `全部任务已完成，${delay} 秒后自动关机（可在界面点击取消）`)
+    logger.info('系统', `全部任务已完成，${delay} 秒后${label}（可在界面取消）`)
   }
 
   private load(): void {

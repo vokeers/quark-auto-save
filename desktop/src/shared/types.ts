@@ -7,20 +7,25 @@ export interface SignParams {
   vcode: string
 }
 
+export type PowerAction = 'shutdown' | 'sleep' | 'hibernate'
+
 export interface DownloadConfig {
   root: string
   fileConcurrency: number
   connections: number
   deleteMode: DeleteMode
-  /** 全部任务下载完成后自动关机 */
+  /** 全部任务下载完成后执行电源操作 */
   shutdownOnComplete: boolean
-  /** 关机倒计时（秒），0 表示立即关机 */
+  /** 倒计时（秒），0 表示立即执行 */
   shutdownDelay: number
+  /** 完成后执行的动作：关机 / 睡眠 / 休眠 */
+  powerAction: PowerAction
 }
 
-/** 自动关机计划：null 表示没有待执行的关机 */
+/** 自动关机/睡眠/休眠计划：null 表示没有待执行的操作 */
 export interface ShutdownState {
   executeAt: number
+  action: PowerAction
 }
 
 export interface PanHubConfig {

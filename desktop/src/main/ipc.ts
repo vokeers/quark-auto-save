@@ -73,14 +73,14 @@ export function registerIpc(options: {
       app.setLoginItemSettings({ openAtLogin: patch.app.autoLaunch, args: ['--hidden'] })
     }
     if (patch.download && patch.download.shutdownOnComplete === false) {
-      tasks.cancelShutdown('已关闭「下载完成后自动关机」，取消待执行的关机')
+      tasks.cancelShutdown('已关闭「下载完成后的电源操作」，取消待执行的操作')
     }
     return updated
   })
 
   ipcMain.handle('system:shutdownState', () => tasks.getShutdownState())
   ipcMain.handle('system:cancelShutdown', () => {
-    tasks.cancelShutdown('用户取消自动关机')
+    tasks.cancelShutdown('用户取消电源操作')
   })
 
   ipcMain.handle('config:chooseFolder', async () => {

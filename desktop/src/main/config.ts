@@ -85,7 +85,8 @@ function defaultConfig(): RuntimeConfig {
       connections: 32,
       deleteMode: 'recycle',
       shutdownOnComplete: false,
-      shutdownDelay: 60
+      shutdownDelay: 60,
+      powerAction: 'shutdown'
     },
     panhub: {
       base: 'https://panhub.shenzjd.com',
@@ -152,7 +153,11 @@ export class ConfigStore {
         connections: Math.max(1, Number(stored.download?.connections) || 32),
         deleteMode: stored.download?.deleteMode === 'permanent' ? 'permanent' : 'recycle',
         shutdownOnComplete: Boolean(stored.download?.shutdownOnComplete),
-        shutdownDelay: Math.min(3600, Math.max(0, Math.round(Number(stored.download?.shutdownDelay ?? 60))))
+        shutdownDelay: Math.min(3600, Math.max(0, Math.round(Number(stored.download?.shutdownDelay ?? 60)))),
+        powerAction:
+          stored.download?.powerAction === 'sleep' || stored.download?.powerAction === 'hibernate'
+            ? stored.download.powerAction
+            : 'shutdown'
       },
       panhub: {
         base: stored.panhub?.base || defaults.panhub.base,
@@ -262,6 +267,9 @@ export class ConfigStore {
       }
       if (typeof d.shutdownDelay === 'number' && Number.isFinite(d.shutdownDelay)) {
         this.runtime.download.shutdownDelay = Math.min(3600, Math.max(0, Math.round(d.shutdownDelay)))
+      }
+      if (d.powerAction === 'shutdown' || d.powerAction === 'sleep' || d.powerAction === 'hibernate') {
+        this.runtime.download.powerAction = d.powerAction
       }
     }
 
