@@ -47,6 +47,8 @@ export interface MagnetConfig {
   dir: string
   /** 同时下载的磁力任务数 */
   maxConcurrent: number
+  /** 上传限速（KB/s），0 表示不限速；默认 1024（1 MB/s） */
+  uploadLimit: number
   /** 完成后是否继续做种 */
   seedAfterComplete: boolean
   /** 磁力搜索结果屏蔽成人内容（默认开启） */
@@ -314,6 +316,8 @@ export interface Task {
   cloudDirPath: string
   cloudDirFid?: string
   localDir: string
+  /** 创建任务时的下载根目录，用于「清空云端和本地」时校验删除范围 */
+  localRoot?: string
   status: TaskStatus
   message?: string
   error?: string
@@ -333,6 +337,11 @@ export interface TaskCreateInput {
   shareStoken?: string
   passcode: string
   selected: SelectedItem[]
+}
+
+export interface TaskClearResult {
+  cloudDeleted: boolean
+  localDeleted: boolean
 }
 
 export interface LogLine {
@@ -399,8 +408,8 @@ export interface IpcApi {
     cancel: (id: string) => Promise<Task>
     retry: (id: string) => Promise<Task>
     switchNode: (id: string) => Promise<Task>
-    setConnections: (id: string, connections: number) => Promise<Task>
     deleteCloud: (id: string) => Promise<Task>
+    clearCloudAndLocal: (id: string) => Promise<TaskClearResult>
     openFolder: (id: string) => Promise<void>
     remove: (id: string) => Promise<void>
   }
@@ -430,6 +439,7 @@ export interface IpcApi {
     start: (id: string, files?: number[]) => Promise<MagnetTask>
     pause: (id: string) => Promise<MagnetTask>
     resume: (id: string) => Promise<MagnetTask>
+    stopSeed: (id: string) => Promise<MagnetTask>
     remove: (id: string, deleteFiles?: boolean) => Promise<void>
     openFolder: (id: string) => Promise<void>
   }

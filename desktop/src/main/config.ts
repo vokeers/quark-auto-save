@@ -113,6 +113,7 @@ function defaultConfig(): RuntimeConfig {
       baseExpireAt: 0,
       dir: path.join(app.getPath('downloads'), 'QuarkPilot', 'Magnet'),
       maxConcurrent: 2,
+      uploadLimit: 1024,
       seedAfterComplete: false,
       blockAdult: true
     },
@@ -194,6 +195,7 @@ export class ConfigStore {
         baseExpireAt: Number(stored.magnet?.baseExpireAt) || 0,
         dir: stored.magnet?.dir?.trim() || defaults.magnet.dir,
         maxConcurrent: Math.min(3, Math.max(1, Number(stored.magnet?.maxConcurrent) || 2)),
+        uploadLimit: Math.min(1024 * 1024, Math.max(0, Math.round(Number(stored.magnet?.uploadLimit ?? 1024)))),
         seedAfterComplete: Boolean(stored.magnet?.seedAfterComplete),
         blockAdult: stored.magnet?.blockAdult ?? true
       },
@@ -332,6 +334,9 @@ export class ConfigStore {
       if (typeof m.dir === 'string' && m.dir.trim()) this.runtime.magnet.dir = m.dir.trim()
       if (typeof m.maxConcurrent === 'number') {
         this.runtime.magnet.maxConcurrent = Math.min(3, Math.max(1, Math.round(m.maxConcurrent)))
+      }
+      if (typeof m.uploadLimit === 'number' && Number.isFinite(m.uploadLimit)) {
+        this.runtime.magnet.uploadLimit = Math.min(1024 * 1024, Math.max(0, Math.round(m.uploadLimit)))
       }
       if (typeof m.seedAfterComplete === 'boolean') this.runtime.magnet.seedAfterComplete = m.seedAfterComplete
       if (typeof m.blockAdult === 'boolean') this.runtime.magnet.blockAdult = m.blockAdult

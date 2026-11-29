@@ -36,6 +36,10 @@ function upsertTask(list: MagnetTask[], task: MagnetTask): MagnetTask[] {
   return sortTasks(next)
 }
 
+function speedText(value: number): string {
+  return value > 0 ? formatSpeed(value) : '0 B/s'
+}
+
 function isMagnetLinkValid(task: MagnetTask): boolean {
   return /^[a-f0-9]{40}$/i.test(task.hash) && /^magnet:\?xt=urn:btih:/i.test(task.magnet)
 }
@@ -129,8 +133,18 @@ export function MagnetDownloadsPage({
 
   const activeTaskCount = tasks.filter((task) => ACTIVE_STATUS.includes(task.status)).length
   const completedCount = tasks.filter((task) => task.status === 'completed').length
-  const totalSpeed = tasks.reduce((sum, task) => sum + (task.status === 'downloading' ? task.speedBps : 0), 0)
-  const totalPeers = tasks.reduce((sum, task) => sum + (task.status === 'downloading' ? task.peers : 0), 0)
+  const totalDownloadSpeed = tasks.reduce(
+    (sum, task) => sum + (task.status === 'downloading' || task.seed ? task.speedBps : 0),
+    0
+  )
+  const totalUploadSpeed = tasks.reduce(
+    (sum, task) => sum + (task.status === 'downloading' || task.seed ? task.uploadSpeedBps : 0),
+    0
+  )
+  const totalPeers = tasks.reduce(
+    (sum, task) => sum + (ACTIVE_STATUS.includes(task.status) || task.seed ? task.peers : 0),
+    0
+  )
   const selectTask = selectId ? tasks.find((task) => task.id === selectId) || null : null
   const removeTask = removeId ? tasks.find((task) => task.id === removeId) || null : null
   const fileEntries = selectTask?.files || []
@@ -161,7 +175,11 @@ export function MagnetDownloadsPage({
     try {
       const next = await window.api.magnetTasks.resume(task.id)
       setTasks((previous) => upsertTask(previous, next))
-      toast('磁力任务已继续', 'success')
+      if (next.status === 'failed') {
+        toast(next.error || '重试失败，建议换一个资源', 'error')
+      } else {
+        toast(next.status === 'queued' ? '已加入队列，等待其他任务完成' : '磁力任务已继续', 'success')
+      }
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -174,6 +192,19 @@ export function MagnetDownloadsPage({
       await window.api.magnetTasks.openFolder(task.id)
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }
+
+  const stopSeedTask = async (task: MagnetTask): Promise<void> => {
+    setActingId(task.id)
+    try {
+      const next = await window.api.magnetTasks.stopSeed(task.id)
+      setTasks((previous) => upsertTask(previous, next))
+      toast('已停止做种', 'success')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setActingId('')
     }
   }
 
@@ -199,7 +230,11 @@ export function MagnetDownloadsPage({
       )
       setTasks((previous) => upsertTask(previous, next))
       setSelectId('')
-      toast(next.status === 'queued' ? '已加入队列，等待其他任务完成' : '已开始下载磁力文件', 'success')
+      if (next.status === 'failed') {
+        toast(next.error || '启动下载失败，建议换一个资源', 'error')
+      } else {
+        toast(next.status === 'queued' ? '已加入队列，等待其他任务完成' : '已开始下载磁力文件', 'success')
+      }
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -228,7 +263,7 @@ export function MagnetDownloadsPage({
       <div className="page-head">
         <div>
           <h1>磁力下载</h1>
-          <p>内置 BT 引擎任务；任务卡会显示磁力链接与资源状态，长时间没有速度时可换一个资源。</p>
+          <p>内置 BT 引擎任务；任务卡会显示下载/上传速度、磁力链接与资源状态，长时间没有速度时可换一个资源。</p>
         </div>
         <div className="page-actions">
           <Button variant="ghost" size="sm" icon="search" onClick={goSearch}>
@@ -246,8 +281,12 @@ export function MagnetDownloadsPage({
           <strong>{activeTaskCount}</strong>
         </div>
         <div>
-          <span>总速度</span>
-          <strong>{formatSpeed(totalSpeed)}</strong>
+          <span>下载速度</span>
+          <strong>{speedText(totalDownloadSpeed)}</strong>
+        </div>
+        <div>
+          <span>上传速度</span>
+          <strong>{speedText(totalUploadSpeed)}</strong>
         </div>
         <div>
           <span>Peers</span>
@@ -273,7 +312,7 @@ export function MagnetDownloadsPage({
             {tasks.map((task) => {
               const info = TASK_STATUS[task.status]
               const pct = Math.round(task.progress * 100)
-              const active = ACTIVE_STATUS.includes(task.status)
+              const active = ACTIVE_STATUS.includes(task.status) || task.seed
               const linkValid = isMagnetLinkValid(task)
               const resource = resourceInfo(task)
               return (
@@ -317,6 +356,17 @@ export function MagnetDownloadsPage({
                           {task.status === 'failed' ? '重试' : '继续'}
                         </Button>
                       ) : null}
+                      {task.seed ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon="stop"
+                          loading={actingId === task.id}
+                          onClick={() => void stopSeedTask(task)}
+                        >
+                          停止做种
+                        </Button>
+                      ) : null}
                       <Button size="sm" variant="ghost" icon="folder" onClick={() => void openFolder(task)}>
                         目录
                       </Button>
@@ -353,7 +403,12 @@ export function MagnetDownloadsPage({
                           ? `${formatBytes(task.downloaded)} / ${formatBytes(task.total)} · ${pct}%`
                           : `${pct}%`)}
                     </span>
-                    {task.status === 'downloading' ? <span>{formatSpeed(task.speedBps)}</span> : null}
+                    {task.status === 'downloading' || task.seed ? (
+                      <>
+                        <span>下载 {speedText(task.speedBps)}</span>
+                        <span>上传 {speedText(task.uploadSpeedBps)}</span>
+                      </>
+                    ) : null}
                     {task.peers ? <span>{task.peers} peers</span> : null}
                     {task.status === 'downloading' && task.total > task.downloaded && task.speedBps > 0 ? (
                       <span>剩余 {formatEta((task.total - task.downloaded) / task.speedBps)}</span>

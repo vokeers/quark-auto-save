@@ -26,6 +26,7 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
   const [magnetAutoMirror, setMagnetAutoMirror] = useState(config.magnet.autoMirror)
   const [magnetDir, setMagnetDir] = useState(config.magnet.dir)
   const [magnetMaxConcurrent, setMagnetMaxConcurrent] = useState(config.magnet.maxConcurrent)
+  const [magnetUploadLimit, setMagnetUploadLimit] = useState(config.magnet.uploadLimit)
   const [magnetSeed, setMagnetSeed] = useState(config.magnet.seedAfterComplete)
   const [magnetBlockAdult, setMagnetBlockAdult] = useState(config.magnet.blockAdult)
   const [saving, setSaving] = useState(false)
@@ -47,6 +48,7 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
     setMagnetAutoMirror(config.magnet.autoMirror)
     setMagnetDir(config.magnet.dir)
     setMagnetMaxConcurrent(config.magnet.maxConcurrent)
+    setMagnetUploadLimit(config.magnet.uploadLimit)
     setMagnetSeed(config.magnet.seedAfterComplete)
     setMagnetBlockAdult(config.magnet.blockAdult)
   }, [config])
@@ -95,6 +97,7 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
           autoMirror: magnetAutoMirror,
           dir: magnetDir.trim(),
           maxConcurrent: magnetMaxConcurrent,
+          uploadLimit: Math.max(0, Math.round(Number(magnetUploadLimit) || 0)),
           seedAfterComplete: magnetSeed,
           blockAdult: magnetBlockAdult
         }
@@ -266,7 +269,7 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
             <Button variant="outline" icon="folder" onClick={() => void window.api.config.openUserData()}>
               打开数据目录
             </Button>
-            <Badge tone="neutral">v{appInfo?.version || '0.1.0'}</Badge>
+            <Badge tone="neutral">v{appInfo?.version || '—'}</Badge>
           </div>
           <p className="muted small">数据目录包含配置、任务记录和日志。CK 已使用系统加密保存。</p>
         </Card>
@@ -365,6 +368,23 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
               <span>读取磁力宝宝「地址公报」页，探活当前与上一时段的镜像入口。</span>
             </div>
             <Switch checked={magnetAutoMirror} onChange={setMagnetAutoMirror} />
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>上传限速</strong>
+              <span>单位 KB/s，0 表示不限速；默认 1024 KB/s（1 MB/s）。上传占满上行会拖慢下载，保存后立即对运行中的磁力任务生效。</span>
+            </div>
+            <div className="row-actions">
+              <input
+                className="input"
+                style={{ width: 110 }}
+                type="number"
+                min={0}
+                value={magnetUploadLimit}
+                onChange={(event) => setMagnetUploadLimit(Number(event.target.value))}
+              />
+              <span className="muted">KB/s</span>
+            </div>
           </div>
           <div className="settings-row">
             <div>

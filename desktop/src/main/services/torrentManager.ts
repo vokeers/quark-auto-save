@@ -23,6 +23,7 @@ export interface MagnetActivity {
 
 const ACTIVE_STATUSES: MagnetTaskStatus[] = ['queued', 'metadata', 'selecting', 'downloading']
 const BLOCKED_STATUSES: MagnetTaskStatus[] = ['paused', 'failed']
+const MAX_TASKS = 200
 
 function sanitizeDirName(name: string): string {
   const cleaned = name
@@ -81,8 +82,35 @@ export class TorrentManager {
         }
         this.tasks.push(task)
       }
+      this.pruneTasks()
+      this.persistNow()
     } catch (error) {
+      try {
+        if (fs.existsSync(this.tasksFile)) {
+          fs.copyFileSync(this.tasksFile, `${this.tasksFile}.corrupt-${Date.now()}.bak`)
+        }
+      } catch {
+        // 备份失败不影响启动
+      }
       logger.warn('磁力', `读取磁力任务失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** 只清理已完成的旧记录；未完成或做种中的任务始终保留 */
+  private pruneTasks(): void {
+    if (this.tasks.length <= MAX_TASKS) return
+    const protectedTasks = this.tasks.filter((task) => task.status !== 'completed' || task.seed)
+    const completed = this.tasks
+      .filter((task) => task.status === 'completed' && !task.seed)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    const room = Math.max(0, MAX_TASKS - protectedTasks.length)
+    const keepIds = new Set([...protectedTasks, ...completed.slice(0, room)].map((task) => task.id))
+    const before = this.tasks.length
+    for (let index = this.tasks.length - 1; index >= 0; index -= 1) {
+      if (!keepIds.has(this.tasks[index].id)) this.tasks.splice(index, 1)
+    }
+    if (this.tasks.length !== before) {
+      logger.info('磁力', `任务记录超过 ${MAX_TASKS} 条，已清理 ${before - this.tasks.length} 条已完成记录`)
     }
   }
 
@@ -131,11 +159,30 @@ export class TorrentManager {
     this.onUpdate(this.clone(task))
   }
 
+  /** 只推送实时速度/peer 等易失数据，不触发落盘（做种可能持续数小时） */
+  private emitLive(task: MagnetTask): void {
+    task.updatedAt = new Date().toISOString()
+    this.onUpdate(this.clone(task))
+  }
+
   private ensureClient(): WebTorrentClient {
     if (this.client) return this.client
-    this.client = new WebTorrent({ utp: false, maxConns: 80 })
+    const limitKb = this.config.get().magnet.uploadLimit
+    this.client = new WebTorrent({
+      utp: false,
+      maxConns: 80,
+      uploadLimit: limitKb > 0 ? limitKb * 1024 : -1
+    })
     this.client.on('error', (error: Error) => logger.warn('磁力', `BT 引擎错误：${error.message}`))
     return this.client
+  }
+
+  /** 立即应用上传限速（KB/s，0 表示不限速） */
+  setUploadLimit(limitKb: number): void {
+    const value = Math.max(0, Math.round(Number(limitKb) || 0))
+    if (!this.client) return
+    this.client.throttleUpload(value > 0 ? value * 1024 : -1)
+    logger.info('磁力', value > 0 ? `上传限速已设为 ${value} KB/s` : '上传限速已关闭')
   }
 
   private startTicker(): void {
@@ -149,12 +196,14 @@ export class TorrentManager {
     for (const task of this.tasks) {
       const torrent = this.torrents.get(task.id)
       if (!torrent || torrent.destroyed) continue
-      if (task.status !== 'downloading' && task.status !== 'metadata') continue
+      const downloading = task.status === 'downloading'
+      const seeding = task.status === 'completed' && task.seed
+      if (!downloading && !seeding && task.status !== 'metadata') continue
       active += 1
       task.peers = torrent.numPeers || 0
       task.speedBps = torrent.downloadSpeed || 0
       task.uploadSpeedBps = torrent.uploadSpeed || 0
-      if (task.files.length) {
+      if (task.files.length && (downloading || seeding)) {
         const selected = task.files.filter((file) => file.selected)
         const totalSelected = selected.reduce((sum, file) => sum + file.length, 0)
         let downloadedSelected = 0
@@ -168,7 +217,7 @@ export class TorrentManager {
           task.progress = Math.min(1, downloadedSelected / totalSelected)
         }
       }
-      if (task.status === 'downloading') {
+      if (downloading) {
         const mark = this.stallMarks.get(task.id)
         const progressed = !mark || task.downloaded > mark.downloaded || task.speedBps > 0
         if (progressed) {
@@ -182,8 +231,10 @@ export class TorrentManager {
           this.emit(task, true)
           logger.warn('磁力', `任务长时间没有速度「${task.title}」，建议换一个资源`)
         }
-        this.emit(task)
       }
+      // 下载、获取元数据、做种阶段都推送实时上下行速度和 peer 数
+      if (downloading) this.emit(task)
+      else this.emitLive(task)
     }
     if (!active && this.ticker) {
       clearInterval(this.ticker)
@@ -345,6 +396,7 @@ export class TorrentManager {
       updatedAt: new Date().toISOString()
     }
     this.tasks.push(task)
+    this.pruneTasks()
     this.emit(task, true)
     this.begin(task, 'select')
     this.activityChanged()
@@ -352,7 +404,19 @@ export class TorrentManager {
   }
 
   private begin(task: MagnetTask, mode: 'select' | 'auto'): void {
-    const torrent = this.ensureClient().add(task.magnet, { path: task.dir })
+    let torrent: WebTorrentTorrent
+    try {
+      torrent = this.ensureClient().add(task.magnet, { path: task.dir })
+    } catch (error) {
+      // BT 引擎初始化失败或磁力链接无效时，任务必须落到失败状态，不能永远停在「获取元数据」
+      task.status = 'failed'
+      task.error = `无法创建磁力任务：${error instanceof Error ? error.message : String(error)}`
+      task.stalled = false
+      this.stallMarks.delete(task.id)
+      this.emit(task, true)
+      this.activityChanged()
+      return
+    }
     this.torrents.set(task.id, torrent)
     this.startTicker()
     const timer = setTimeout(() => {
@@ -436,6 +500,30 @@ export class TorrentManager {
     if (!['paused', 'failed'].includes(task.status)) throw new Error('当前状态无法继续')
     // 统一走 start()，确保恢复任务同样遵守 maxConcurrent 并发上限
     return this.start(id)
+  }
+
+  /** 手动停止做种：保留任务记录与已下载文件，只释放 torrent */
+  stopSeed(id: string): MagnetTask {
+    const task = this.get(id)
+    if (task.status !== 'completed' || !task.seed) throw new Error('任务当前未在做种')
+    const torrent = this.torrents.get(id)
+    if (torrent) {
+      try {
+        torrent.destroy()
+      } catch {
+        // 忽略销毁失败
+      }
+      this.torrents.delete(id)
+    }
+    task.seed = false
+    task.speedBps = 0
+    task.uploadSpeedBps = 0
+    task.peers = 0
+    this.emit(task, true)
+    this.activityChanged()
+    this.pumpQueue()
+    logger.info('磁力', `已停止做种「${task.title}」`)
+    return this.clone(task)
   }
 
   private pumpQueue(): void {

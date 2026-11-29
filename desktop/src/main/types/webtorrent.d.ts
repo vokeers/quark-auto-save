@@ -33,6 +33,7 @@ declare module 'webtorrent' {
     add(torrentId: string, opts?: { path?: string; announce?: string[] }): WebTorrentTorrent
     get(torrentId: string): WebTorrentTorrent | null
     remove(torrentId: string, cb?: () => void): void
+    throttleUpload(rate: number): void
     destroy(cb?: () => void): void
     on(event: string, cb: (...args: any[]) => void): void
   }

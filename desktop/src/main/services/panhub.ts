@@ -36,7 +36,8 @@ interface RawPanHubItem {
 function normalizeItem(item: RawPanHubItem): SearchResult | null {
   const tid = String(item.tid || '')
   const title = String(item.note || '').trim()
-  if (!tid && !item.url) return null
+  // 客户端解析依赖 tid；没有 tid 的结果无法打开，直接丢弃避免出现点不开的条目
+  if (!tid) return null
   return {
     tid,
     title: title || '未命名资源',
@@ -124,6 +125,7 @@ export class PanHubClient {
       })
 
       if (res.status === 401) {
+        await res.body?.cancel()
         ticket = await this.ensureTicket(true)
         continue
       }
@@ -231,6 +233,7 @@ export class PanHubClient {
       }
       return
     }
+    throw new Error('PanHub 票据校验失败，请稍后重试')
   }
 
   async resolve(tid: string, keyword: string): Promise<ResolvedShare> {
@@ -247,6 +250,7 @@ export class PanHubClient {
         signal: AbortSignal.timeout(90000)
       })
       if (res.status === 401) {
+        await res.body?.cancel()
         ticket = await this.ensureTicket(true)
         continue
       }

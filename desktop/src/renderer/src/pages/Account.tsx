@@ -162,7 +162,18 @@ export function AccountPage({ config, signStatus, onConfigChanged }: AccountPage
             <Button variant="primary" icon="shield" loading={verifying} onClick={() => void verify()}>
               校验并保存
             </Button>
-            <Button variant="ghost" icon="copy" onClick={() => void navigator.clipboard.readText().then(setCookie)}>
+            <Button
+              variant="ghost"
+              icon="copy"
+              onClick={() =>
+                void navigator.clipboard
+                  .readText()
+                  .then(setCookie)
+                  .catch((error) =>
+                    toast(`读取剪贴板失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+                  )
+              }
+            >
               从剪贴板粘贴
             </Button>
           </div>

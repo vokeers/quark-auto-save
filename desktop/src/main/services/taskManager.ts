@@ -3,7 +3,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import type { PowerAction, ShutdownState, Task, TaskCreateInput, TaskFile } from '../../shared/types'
+import type {
+  PowerAction,
+  ShutdownState,
+  Task,
+  TaskClearResult,
+  TaskCreateInput,
+  TaskFile,
+  TaskStatus
+} from '../../shared/types'
 import type { ConfigStore } from '../config'
 import { logger } from '../logger'
 import { QuarkClient, type QuarkFileItem } from './quark'
@@ -35,7 +43,11 @@ interface FlattenedFile {
 
 const MAX_FILES = 5000
 const MAX_DEPTH = 24
+const MAX_TASKS = 200
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+/** 允许「清空云端和本地」的状态：运行中的任务必须先暂停或结束 */
+const CLEARABLE_STATUSES: TaskStatus[] = ['paused', 'downloaded', 'completed', 'partial', 'failed', 'canceled']
+const CLEARABLE_STATUS_SET = new Set<TaskStatus>(CLEARABLE_STATUSES)
 
 function sanitizeName(name: string): string {
   let value = name
@@ -334,9 +346,35 @@ export class TaskManager {
         }
         this.tasks.push(task)
       }
+      this.pruneTasks()
       this.persistNow()
     } catch (error) {
+      try {
+        if (fs.existsSync(this.tasksFile)) {
+          fs.copyFileSync(this.tasksFile, `${this.tasksFile}.corrupt-${Date.now()}.bak`)
+        }
+      } catch {
+        // 备份失败不影响启动
+      }
       logger.warn('任务', `读取任务记录失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** 只清理已完成的旧记录；暂停/失败等未完成任务始终保留 */
+  private pruneTasks(): void {
+    if (this.tasks.length <= MAX_TASKS) return
+    const protectedTasks = this.tasks.filter((task) => task.status !== 'completed')
+    const completed = this.tasks
+      .filter((task) => task.status === 'completed')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    const room = Math.max(0, MAX_TASKS - protectedTasks.length)
+    const keepIds = new Set([...protectedTasks, ...completed.slice(0, room)].map((task) => task.id))
+    const before = this.tasks.length
+    for (let index = this.tasks.length - 1; index >= 0; index -= 1) {
+      if (!keepIds.has(this.tasks[index].id)) this.tasks.splice(index, 1)
+    }
+    if (this.tasks.length !== before) {
+      logger.info('任务', `任务记录超过 ${MAX_TASKS} 条，已清理 ${before - this.tasks.length} 条已完成记录`)
     }
   }
 
@@ -425,6 +463,7 @@ export class TaskManager {
       selected: input.selected.map((item) => ({ ...item })),
       cloudDirPath: `/QuarkPilot缓存/${timestampForDir()}-${safeTitle}`,
       localDir,
+      localRoot: runtime.download.root,
       status: 'created',
       message: '任务已创建',
       createdAt: now,
@@ -437,6 +476,7 @@ export class TaskManager {
     }
 
     this.tasks.push(task)
+    this.pruneTasks()
     this.emit(task, true)
     logger.info('任务', `创建任务「${task.title}」，目标目录 ${task.localDir}`)
     void this.run(task)
@@ -958,19 +998,6 @@ export class TaskManager {
     return this.resume(id)
   }
 
-  async adjustConnections(id: string, connections: number): Promise<Task> {
-    const task = this.get(id)
-    const value = Math.max(1, Math.round(Number(connections) || 0))
-    this.config.patch({ download: { connections: value } })
-    logger.info('任务', `调整「${task.title}」连接数为 ${value}`)
-    if (task.status === 'downloading') {
-      return this.switchNode(id)
-    }
-    task.message = `已设置为 ${value} 连接，继续下载后生效`
-    this.emit(task, true)
-    return this.clone(task)
-  }
-
   async switchNode(id: string): Promise<Task> {
     const task = this.get(id)
     if (task.status !== 'downloading') throw new Error('只有下载中的任务可以切换节点')
@@ -1005,6 +1032,65 @@ export class TaskManager {
       }
       await sleep(300)
     }
+  }
+
+  /** 清空已结束/已暂停任务的云端缓存、本地文件和任务记录 */
+  async clearCloudAndLocal(id: string): Promise<TaskClearResult> {
+    const task = this.get(id)
+    if (!CLEARABLE_STATUS_SET.has(task.status)) {
+      throw new Error('任务正在运行，请先暂停或等待结束')
+    }
+    if (this.running.has(id)) throw new Error('任务正在停止，请稍候再试')
+
+    const root = task.localRoot || this.config.get().download.root
+    if (!root.trim()) throw new Error('下载根目录为空，已拒绝删除本地文件')
+    const resolvedRoot = path.resolve(root)
+    const resolvedDir = path.resolve(task.localDir)
+    const relative = path.relative(resolvedRoot, resolvedDir)
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new Error(`本地目录不在下载根目录内，已拒绝删除：${task.localDir}`)
+    }
+
+    let cloudDeleted = false
+    if (task.cloudDirFid) {
+      const client = new QuarkClient(this.config.get().account.cookie)
+      try {
+        await client.deleteCloudDir(task.cloudDirFid, task.deleteMode === 'permanent')
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        throw new Error(`云端缓存删除失败：${message}`)
+      }
+      // 云端已删除而本地删除失败时，记录里不能继续保留失效的 fid
+      task.cloudDirFid = undefined
+      cloudDeleted = true
+    }
+
+    let localDeleted = false
+    if (fs.existsSync(resolvedDir)) {
+      try {
+        fs.rmSync(resolvedDir, { recursive: true, force: true })
+        localDeleted = true
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.onUpdate(this.clone(task))
+        this.persistNow()
+        throw new Error(`云端缓存已清理，但本地文件删除失败：${message}`)
+      }
+    }
+
+    const index = this.tasks.findIndex((item) => item.id === id)
+    if (index >= 0) this.tasks.splice(index, 1)
+    this.controllers.delete(id)
+    this.speeds.delete(id)
+    this.autoSwitches.delete(id)
+    this.lastEmit.delete(id)
+    this.finishedTasks.delete(id)
+    this.persistNow()
+    logger.info(
+      '任务',
+      `已清空任务「${task.title}」：云端缓存${cloudDeleted ? '已删除' : '不存在'}，本地文件${localDeleted ? '已删除' : '不存在'}，任务记录已移除`
+    )
+    return { cloudDeleted, localDeleted }
   }
 
   async deleteCloud(id: string): Promise<Task> {

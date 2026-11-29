@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { PublicConfig, Task, TaskFile } from '../../../shared/types'
-import { Badge, Button, Card, EmptyState, ProgressBar, useToast } from '../components/ui'
+import { Badge, Button, Card, EmptyState, Modal, ProgressBar, useToast } from '../components/ui'
 import { Icon } from '../components/Icons'
 import { formatBytes, formatDateTime, formatEta, formatSpeed, memberLabel, percent, statusInfo } from '../utils'
 
@@ -13,6 +13,8 @@ interface TasksPageProps {
 }
 
 const ACTIVE_STATUSES = ['created', 'saving', 'listing', 'downloading', 'deleting']
+/** 只有已结束或已暂停的任务才允许「清空云端和本地」 */
+const CLEARABLE_STATUSES: Task['status'][] = ['paused', 'downloaded', 'completed', 'partial', 'failed', 'canceled']
 
 function fileStatusText(status: TaskFile['status']): string {
   switch (status) {
@@ -51,6 +53,7 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState<Set<string>>(new Set())
   const [connDraft, setConnDraft] = useState(String(connections))
+  const [clearTarget, setClearTarget] = useState<Task | null>(null)
 
   useEffect(() => {
     setConnDraft(String(connections))
@@ -62,14 +65,16 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
     return true
   })
 
-  const withBusy = async <T,>(id: string, action: () => Promise<T>, success?: string): Promise<void> => {
+  const withBusy = async <T,>(id: string, action: () => Promise<T>, success?: string): Promise<boolean> => {
     setBusy((previous) => new Set(previous).add(id))
     try {
       await action()
       if (success) toast(success, 'success')
       onRefresh()
+      return true
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
+      return false
     } finally {
       setBusy((previous) => {
         const next = new Set(previous)
@@ -95,25 +100,30 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
   const switchNode = (task: Task): void => {
     void withBusy(task.id, () => window.api.tasks.switchNode(task.id), '已切换下载节点')
   }
-  const adjustConnections = (task: Task, value: number): void => {
-    void withBusy(
-      task.id,
-      async () => {
-        await window.api.tasks.setConnections(task.id, value)
-        onConfigChanged(await window.api.config.get())
-      },
-      `已调整为 ${value} 连接`
-    )
-  }
-  const applyConnections = (task: Task): void => {
+  const applyConnections = async (): Promise<void> => {
     const raw = Number(connDraft)
     if (!connDraft.trim() || !Number.isFinite(raw) || raw < 1) {
       toast('请输入不小于 1 的连接数', 'warn')
       return
     }
     const value = Math.round(raw)
-    if (value === connections) return
-    adjustConnections(task, value)
+    if (value === connections) {
+      toast(`当前已是 ${value} 连接`, 'info')
+      return
+    }
+    try {
+      const updated = await window.api.config.update({ download: { connections: value } })
+      onConfigChanged(updated)
+      const activeCount = tasks.filter((task) => task.status === 'downloading').length
+      toast(
+        activeCount > 0
+          ? `已设置为 ${value} 连接；运行中的任务点「换节点」后生效`
+          : `已设置为 ${value} 连接`,
+        'success'
+      )
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    }
   }
   const optimize = (task: Task): void => {
     void withBusy(
@@ -131,6 +141,16 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
   const deleteCloud = (task: Task): void => {
     if (!window.confirm(`确定删除云端缓存目录吗？\n${task.deleteMode === 'permanent' ? '将永久删除，无法恢复。' : '会移入夸克回收站，可恢复。'}`)) return
     void withBusy(task.id, () => window.api.tasks.deleteCloud(task.id), '云端缓存已清理')
+  }
+  const confirmClear = async (): Promise<void> => {
+    const target = clearTarget
+    if (!target) return
+    const ok = await withBusy(
+      target.id,
+      () => window.api.tasks.clearCloudAndLocal(target.id),
+      '云端缓存、本地文件和任务记录已清空'
+    )
+    if (ok) setClearTarget(null)
   }
   const openFolder = (task: Task): void => {
     void window.api.tasks.openFolder(task.id).catch((error) => {
@@ -190,6 +210,29 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
         </div>
       ) : null}
 
+      <div className="tasks-toolbar">
+        <div className="tasks-toolbar-info">
+          <strong>每文件连接数</strong>
+          <span>全局设置，对之后开始或继续的任务生效；运行中的任务点「换节点」后使用新值。</span>
+        </div>
+        <div className="tasks-toolbar-controls">
+          <input
+            className="input"
+            style={{ width: 76 }}
+            type="number"
+            min={1}
+            value={connDraft}
+            onChange={(event) => setConnDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void applyConnections()
+            }}
+          />
+          <Button size="sm" variant="outline" icon="check" onClick={() => void applyConnections()}>
+            应用
+          </Button>
+        </div>
+      </div>
+
       <div className="filter-tabs">
         {(
           [
@@ -238,30 +281,9 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
                         </Button>
                       ) : null}
                       {task.status === 'downloading' ? (
-                        <>
-                          <Button size="sm" variant="ghost" icon="refresh" disabled={isBusy} onClick={() => switchNode(task)}>
-                            换节点
-                          </Button>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <input
-                              className="input"
-                              style={{ width: 64 }}
-                              type="number"
-                              min={1}
-                              value={connDraft}
-                              disabled={isBusy}
-                              title="每文件连接数（任意正整数，实际并发受分块数限制）；运行中调整会重启连接，已下载分片保留"
-                              onChange={(event) => setConnDraft(event.target.value)}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') applyConnections(task)
-                              }}
-                            />
-                            <span className="muted">连接</span>
-                            <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => applyConnections(task)}>
-                              应用
-                            </Button>
-                          </div>
-                        </>
+                        <Button size="sm" variant="ghost" icon="refresh" disabled={isBusy} onClick={() => switchNode(task)}>
+                          换节点
+                        </Button>
                       ) : null}
                       {task.status === 'paused' || task.status === 'partial' || task.status === 'canceled' ? (
                         <Button size="sm" variant="primary" icon="play" loading={isBusy} onClick={() => resume(task)}>
@@ -276,6 +298,11 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
                       {task.cloudDirFid && !active ? (
                         <Button size="sm" variant="ghost" icon="broom" loading={isBusy} onClick={() => deleteCloud(task)}>
                           清理云端
+                        </Button>
+                      ) : null}
+                      {CLEARABLE_STATUSES.includes(task.status) && !isBusy ? (
+                        <Button size="sm" variant="danger" icon="trash" onClick={() => setClearTarget(task)}>
+                          清空云端和本地
                         </Button>
                       ) : null}
                       {task.status === 'completed' || task.status === 'downloaded' || task.status === 'canceled' ? (
@@ -390,6 +417,77 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
           />
         </Card>
       )}
+
+      <Modal
+        open={clearTarget !== null}
+        title="清空云端和本地"
+        onClose={() => {
+          if (clearTarget && busy.has(clearTarget.id)) return
+          setClearTarget(null)
+        }}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={clearTarget ? busy.has(clearTarget.id) : false}
+              onClick={() => setClearTarget(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              icon="trash"
+              loading={clearTarget ? busy.has(clearTarget.id) : false}
+              onClick={() => void confirmClear()}
+            >
+              确认清空
+            </Button>
+          </>
+        }
+      >
+        {clearTarget ? (
+          <>
+            <p>
+              将清空 <strong>1 个任务</strong>：{clearTarget.title}
+            </p>
+            <div className="task-paths">
+              <div>
+                <span>云端缓存</span>
+                <code>{clearTarget.cloudDirFid ? clearTarget.cloudDirPath : '无（已清理）'}</code>
+              </div>
+              <div>
+                <span>本地目录</span>
+                <code>{clearTarget.localDir}</code>
+              </div>
+              {clearTarget.cloudDirFid ? (
+                <div>
+                  <span>删除方式</span>
+                  <code>{clearTarget.deleteMode === 'permanent' ? '永久删除' : '移入夸克回收站'}</code>
+                </div>
+              ) : null}
+            </div>
+            <div
+              className={`notice ${clearTarget.cloudDirFid && clearTarget.deleteMode === 'permanent' ? 'notice-danger' : 'notice-warn'}`}
+            >
+              <Icon name="alert" size={16} />
+              <span>
+                {clearTarget.cloudDirFid ? (
+                  <>
+                    云端缓存将
+                    {clearTarget.deleteMode === 'permanent'
+                      ? '永久删除，无法从回收站恢复'
+                      : '移入夸克回收站，可恢复'}
+                    ；
+                  </>
+                ) : (
+                  '云端缓存已不存在；'
+                )}
+                本地目录会直接从磁盘删除，无法恢复。任务记录也会一并移除。
+              </span>
+            </div>
+          </>
+        ) : null}
+      </Modal>
     </div>
   )
 }

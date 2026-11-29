@@ -321,6 +321,8 @@ export function MagnetPage({
         toast('该资源已在下载列表中，且已经下载完成', 'info')
       } else if (task.status === 'selecting') {
         toast('元数据已就绪，请选择要下载的文件', 'success')
+      } else if (task.status === 'metadata') {
+        toast('已加入磁力下载，正在获取元数据…', 'success')
       } else {
         toast('该资源已在下载列表中，已定位到任务', 'info')
       }
@@ -356,7 +358,9 @@ export function MagnetPage({
     }
   }
 
-  const resolvedLabel = baseInfo ? formatDateTime(new Date(baseInfo.resolvedAt).toISOString()) : ''
+  const resolvedLabel = baseInfo?.resolvedAt
+    ? formatDateTime(new Date(baseInfo.resolvedAt).toISOString())
+    : ''
   const appliedOrderLabel =
     ORDER_OPTIONS.find((option) => option.value === appliedFilters.order)?.label || '相关度'
   const filteredAdult = result?.filteredAdult ?? 0

@@ -86,6 +86,9 @@ export function registerIpc(options: {
     if (patch.download && patch.download.shutdownOnComplete === false) {
       tasks.cancelShutdown('已关闭「下载完成后的电源操作」，取消待执行的操作')
     }
+    if (patch.magnet && typeof patch.magnet.uploadLimit === 'number') {
+      torrents.setUploadLimit(updated.magnet.uploadLimit)
+    }
     return updated
   })
 
@@ -113,6 +116,7 @@ export function registerIpc(options: {
   )
   ipcMain.handle('magnetTasks:pause', (_event, id: string) => torrents.pause(String(id)))
   ipcMain.handle('magnetTasks:resume', (_event, id: string) => torrents.resume(String(id)))
+  ipcMain.handle('magnetTasks:stopSeed', (_event, id: string) => torrents.stopSeed(String(id)))
   ipcMain.handle('magnetTasks:remove', (_event, id: string, deleteFiles?: boolean) =>
     torrents.remove(String(id), Boolean(deleteFiles))
   )
@@ -128,7 +132,8 @@ export function registerIpc(options: {
   })
 
   ipcMain.handle('config:openUserData', async () => {
-    await shell.openPath(app.getPath('userData'))
+    const error = await shell.openPath(app.getPath('userData'))
+    if (error) throw new Error(error)
   })
 
   ipcMain.handle('account:verify', async (_event, cookie?: string) => {
@@ -240,10 +245,8 @@ export function registerIpc(options: {
   ipcMain.handle('tasks:cancel', (_event, id: string) => tasks.cancel(String(id)))
   ipcMain.handle('tasks:retry', (_event, id: string) => tasks.retry(String(id)))
   ipcMain.handle('tasks:switchNode', (_event, id: string) => tasks.switchNode(String(id)))
-  ipcMain.handle('tasks:setConnections', (_event, id: string, connections: number) =>
-    tasks.adjustConnections(String(id), Number(connections))
-  )
   ipcMain.handle('tasks:deleteCloud', (_event, id: string) => tasks.deleteCloud(String(id)))
+  ipcMain.handle('tasks:clear', (_event, id: string) => tasks.clearCloudAndLocal(String(id)))
 
   ipcMain.handle('tasks:openFolder', async (_event, id: string) => {
     const task = tasks.get(String(id))

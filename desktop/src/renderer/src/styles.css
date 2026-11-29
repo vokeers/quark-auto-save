@@ -1748,6 +1748,47 @@ html[data-theme="light"] .tree {
 
 /* ---------- Tasks ---------- */
 
+.tasks-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-soft);
+}
+
+.tasks-toolbar-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tasks-toolbar-info strong {
+  font-size: 12px;
+}
+
+.tasks-toolbar-info span {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.tasks-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .tasks-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 .filter-tabs {
   display: flex;
   align-items: center;
@@ -1892,6 +1933,8 @@ html[data-theme="light"] .tree {
   background: var(--panel-soft);
   padding: 3px 7px;
   border-radius: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .file-list {
@@ -3011,7 +3054,7 @@ html[data-theme="light"] .tree {
 }
 .magnet-task-summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -3033,6 +3076,12 @@ html[data-theme="light"] .tree {
 .magnet-task-summary strong {
   font-size: 18px;
   line-height: 1.2;
+}
+
+@media (max-width: 980px) {
+  .magnet-task-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 720px) {

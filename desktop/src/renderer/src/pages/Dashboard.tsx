@@ -142,7 +142,11 @@ export function Dashboard({ config, tasks, signStatus, signing, onSign, onNaviga
           {!config.checkin.configured ? (
             <div className="notice notice-warn">
               <Icon name="alert" size={16} />
-              <span>当前 CK 是 PC 端 CK，无法单独签到；需要手机端抓包得到的 kps / sign / vcode。</span>
+              <span>
+                {signStatus?.cookieKind === 'pc'
+                  ? '当前 CK 是 PC 端 CK，无法单独签到；需要手机端抓包得到的 kps / sign / vcode。'
+                  : '还没有可用的签到参数：请粘贴含 kps / sign / vcode 的完整 CK，或在账号页手动填写。'}
+              </span>
             </div>
           ) : null}
         </Card>
