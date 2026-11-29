@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { once } from 'node:events'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 
 export interface DownloadFileOptions {
   url: string
@@ -133,19 +135,19 @@ async function finalize(partPath: string, destPath: string): Promise<void> {
 async function downloadSingle(options: DownloadFileOptions, url: string, total: number): Promise<void> {
   const partPath = `${options.destPath}.part`
   await fsp.mkdir(path.dirname(options.destPath), { recursive: true })
-  await fsp.rm(partPath, { force: true })
 
   let currentUrl = url
-  let downloaded = 0
-  let lastTime = Date.now()
-  let lastBytes = 0
-  let speed = 0
-  const started = Date.now()
   const totalBytes = total || options.size || 0
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     if (options.signal.aborted) throw new Error('下载已取消')
+    // 每次重试都从头写，计数也必须归零，否则进度和最终大小校验都会错
+    let downloaded = 0
+    let lastTime = Date.now()
+    let lastBytes = 0
+    let speed = 0
     try {
+      await fsp.rm(partPath, { force: true })
       const res = await fetch(currentUrl, {
         headers: { ...options.headers, 'accept-encoding': 'identity' },
         signal: options.signal
@@ -157,35 +159,36 @@ async function downloadSingle(options: DownloadFileOptions, url: string, total: 
       }
       if (!res.ok || !res.body) throw new Error(`下载失败（HTTP ${res.status}）`)
 
-      const ws = fs.createWriteStream(partPath, { flags: 'w' })
-      const reader = res.body.getReader()
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        downloaded += value.length
-        if (!ws.write(Buffer.from(value))) await once(ws, 'drain')
-        const now = Date.now()
-        if (now - lastTime >= 500) {
-          speed = ((downloaded - lastBytes) * 1000) / Math.max(1, now - lastTime)
-          lastTime = now
-          lastBytes = downloaded
-          options.onProgress(downloaded, totalBytes, speed)
+      const counter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          downloaded += chunk.length
+          const now = Date.now()
+          if (now - lastTime >= 500) {
+            speed = ((downloaded - lastBytes) * 1000) / Math.max(1, now - lastTime)
+            lastTime = now
+            lastBytes = downloaded
+            options.onProgress(downloaded, totalBytes, speed)
+          }
+          if (options.signal.aborted) {
+            callback(new Error('下载已取消'))
+            return
+          }
+          callback(null, chunk)
         }
-        if (options.signal.aborted) {
-          await ws.end()
-          throw new Error('下载已取消')
-        }
-      }
-      await new Promise<void>((resolve, reject) => {
-        ws.end(() => resolve())
-        ws.once('error', reject)
       })
+
+      // pipeline 负责背压、错误传播和文件句柄释放，避免流错误导致句柄泄漏
+      await pipeline(
+        Readable.fromWeb(res.body as unknown as NodeReadableStream<Uint8Array>),
+        counter,
+        fs.createWriteStream(partPath, { flags: 'w' }),
+        { signal: options.signal }
+      )
       options.onProgress(downloaded, totalBytes || downloaded, 0)
       if (totalBytes && downloaded !== totalBytes) {
         throw new Error(`下载大小不匹配：期望 ${totalBytes}，实际 ${downloaded}`)
       }
       await finalize(partPath, options.destPath)
-      void started
       return
     } catch (error) {
       if (options.signal.aborted) throw error

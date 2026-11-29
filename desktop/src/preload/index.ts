@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { IpcApi, LogLine, SearchProgress, ShutdownState, SignResult, Task } from '../shared/types'
+import type {
+  IpcApi,
+  LogLine,
+  MagnetTask,
+  SearchProgress,
+  ShutdownState,
+  SignResult,
+  Task
+} from '../shared/types'
 
 const invoke = ipcRenderer.invoke.bind(ipcRenderer)
 
@@ -47,12 +55,28 @@ const api: IpcApi = {
   },
   app: {
     info: () => invoke('app:info'),
-    setAutoLaunch: (enabled) => invoke('app:setAutoLaunch', enabled),
     openExternal: (url) => invoke('app:openExternal', url)
   },
   system: {
     shutdownState: () => invoke('system:shutdownState'),
     cancelShutdown: () => invoke('system:cancelShutdown')
+  },
+  magnet: {
+    base: () => invoke('magnet:base'),
+    refreshBase: (force) => invoke('magnet:refreshBase', force),
+    useBase: (url) => invoke('magnet:useBase', url),
+    search: (keyword, page, filters) => invoke('magnet:search', keyword, page, filters),
+    detail: (hash) => invoke('magnet:detail', hash),
+    openSystem: (link) => invoke('magnet:openSystem', link)
+  },
+  magnetTasks: {
+    list: () => invoke('magnetTasks:list'),
+    create: (input) => invoke('magnetTasks:create', input),
+    start: (id, files) => invoke('magnetTasks:start', id, files),
+    pause: (id) => invoke('magnetTasks:pause', id),
+    resume: (id) => invoke('magnetTasks:resume', id),
+    remove: (id, deleteFiles) => invoke('magnetTasks:remove', id, deleteFiles),
+    openFolder: (id) => invoke('magnetTasks:openFolder', id)
   },
   logs: {
     list: () => invoke('logs:list'),
@@ -64,8 +88,8 @@ const api: IpcApi = {
     onLog: (cb) => on<LogLine>('log:line', cb),
     onSign: (cb) => on<SignResult>('checkin:result', cb),
     onAccount: (cb) => on<Parameters<typeof cb>[0]>('account:update', cb),
-    onNavigate: (cb) => on<string>('app:navigate', cb),
-    onShutdown: (cb) => on<ShutdownState | null>('app:shutdown', cb)
+    onShutdown: (cb) => on<ShutdownState | null>('app:shutdown', cb),
+    onMagnetTask: (cb) => on<MagnetTask>('magnet:task', cb)
   }
 }
 

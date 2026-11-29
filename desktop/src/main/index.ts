@@ -4,6 +4,8 @@ import { ConfigStore } from './config'
 import { logger } from './logger'
 import { CheckinService } from './services/checkin'
 import { TaskManager } from './services/taskManager'
+import { MagnetSite } from './services/magnetSite'
+import { TorrentManager } from './services/torrentManager'
 import { QuarkClient } from './services/quark'
 import { registerIpc, setIpcWindow } from './ipc'
 
@@ -20,6 +22,8 @@ let autoSignTimer: NodeJS.Timeout | null = null
 let config: ConfigStore
 let checkin: CheckinService
 let tasks: TaskManager
+let magnet: MagnetSite
+let torrents: TorrentManager
 
 function resourcePath(name: string): string {
   if (app.isPackaged) return path.join(process.resourcesPath, name)
@@ -33,6 +37,8 @@ function sendToRenderer(channel: string, payload: unknown): void {
 }
 
 function showWindow(): void {
+  // 窗口被销毁（崩溃/强制关闭）后，托盘仍应能重新创建主窗口
+  if (!mainWindow) createWindow()
   if (!mainWindow) return
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
@@ -84,11 +90,12 @@ async function refreshAccountInfo(): Promise<void> {
     const client = new QuarkClient(cookie)
     const info = await client.accountInfo()
     const member = await client.memberInfo().catch(() => null)
+    const existing = config.get().account
     config.setAccountInfo(
       info.nickname,
-      member?.memberType || config.get().account.memberType,
-      member?.totalCapacity || 0,
-      member?.useCapacity || 0
+      member?.memberType || existing.memberType,
+      member?.totalCapacity ?? existing.totalCapacity,
+      member?.useCapacity ?? existing.useCapacity
     )
     sendToRenderer('account:update', config.publicConfig().account)
     logger.info('账号', `账号信息已刷新：${info.nickname}（${member?.memberType || '类型未知'}）`)
@@ -197,10 +204,11 @@ app.whenReady().then(() => {
     config,
     onUpdate: (task) => sendToRenderer('task:update', task),
     onShutdown: (state) => sendToRenderer('app:shutdown', state),
+    getExternalActivity: () => torrents?.getActivity() ?? { active: false, blocked: false, completed: 0 },
     onFinished: (task) => {
       if (task.status === 'completed') {
         const noFiles = Boolean(task.message?.includes('没有可下载文件'))
-        notify(noFiles ? '任务结束' : '下载完成', `${task.title}\n${noFiles ? task.message : '云端缓存已清理'}`)
+        notify(noFiles ? '任务结束' : '下载完成', `${task.title}\n${task.message || '云端缓存已清理'}`)
       } else if (task.status === 'partial') {
         notify('部分文件失败', `${task.title}\n${task.message || ''}`)
       } else if (task.status === 'failed') {
@@ -215,6 +223,13 @@ app.whenReady().then(() => {
     logger.info('签到', result.message)
   }
 
+  magnet = new MagnetSite(config)
+  torrents = new TorrentManager({
+    config,
+    onUpdate: (task) => sendToRenderer('magnet:task', task),
+    onActivityChange: () => tasks.pokePowerCheck()
+  })
+
   if (app.isPackaged) {
     app.setLoginItemSettings({
       openAtLogin: config.get().app.autoLaunch,
@@ -224,7 +239,7 @@ app.whenReady().then(() => {
 
   createWindow()
   createTray()
-  registerIpc({ config, checkin, tasks })
+  registerIpc({ config, checkin, tasks, magnet, torrents })
   setupAutoSign()
   setTimeout(() => {
     void refreshAccountInfo()
@@ -244,6 +259,7 @@ app.on('before-quit', () => {
   isQuitting = true
   if (autoSignTimer) clearInterval(autoSignTimer)
   tasks?.flush()
+  torrents?.destroy()
   config?.save()
 })
 

@@ -96,10 +96,6 @@ class Logger {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
-
-  getDir(): string {
-    return this.dir
-  }
 }
 
 export const logger = new Logger()

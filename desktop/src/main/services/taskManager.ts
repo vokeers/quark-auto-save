@@ -3,26 +3,27 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import type {
-  DeleteMode,
-  PowerAction,
-  SelectedItem,
-  ShutdownState,
-  Task,
-  TaskCreateInput,
-  TaskFile
-} from '../../shared/types'
+import type { PowerAction, ShutdownState, Task, TaskCreateInput, TaskFile } from '../../shared/types'
 import type { ConfigStore } from '../config'
 import { logger } from '../logger'
-import { QuarkClient, QuarkError, type QuarkFileItem } from './quark'
+import { QuarkClient, type QuarkFileItem } from './quark'
 import { downloadFile } from './downloader'
-import { ACTIVE_STATUS_SET, buildPowerPlan, evaluateShutdown, FINISHED_STATUS_SET, powerActionLabel } from './shutdownPolicy'
+import {
+  ACTIVE_STATUS_SET,
+  buildPowerPlan,
+  evaluateShutdown,
+  FINISHED_STATUS_SET,
+  powerActionLabel,
+  type ExternalActivity
+} from './shutdownPolicy'
 
 interface TaskManagerOptions {
   config: ConfigStore
   onUpdate: (task: Task) => void
   onFinished?: (task: Task) => void
   onShutdown?: (state: ShutdownState | null) => void
+  /** 磁力等其他来源的任务活动快照，参与电源联动判断 */
+  getExternalActivity?: () => ExternalActivity
 }
 
 interface FlattenedFile {
@@ -103,6 +104,7 @@ export class TaskManager {
   private readonly onUpdate: (task: Task) => void
   private readonly onFinished?: (task: Task) => void
   private readonly onShutdown?: (state: ShutdownState | null) => void
+  private readonly getExternalActivity?: () => ExternalActivity
   private readonly tasksFile: string
   private readonly tasks: Task[] = []
   private readonly controllers = new Map<string, AbortController>()
@@ -123,6 +125,7 @@ export class TaskManager {
     this.onUpdate = options.onUpdate
     this.onFinished = options.onFinished
     this.onShutdown = options.onShutdown
+    this.getExternalActivity = options.getExternalActivity
     this.tasksFile = path.join(app.getPath('userData'), 'tasks.json')
     this.load()
   }
@@ -158,13 +161,39 @@ export class TaskManager {
     logger.info('系统', reason || '已取消电源操作')
   }
 
+  /** 原生关机倒计时结束后清理界面状态，避免命令未生效时提示条一直悬挂 */
+  private scheduleNativeStateCleanup(delaySeconds: number): void {
+    if (this.powerTimer) clearTimeout(this.powerTimer)
+    this.powerTimer = setTimeout(() => {
+      this.powerTimer = null
+      if (!this.shutdownAt) return
+      this.shutdownAt = 0
+      this.scheduledAction = null
+      this.onShutdown?.(null)
+    }, Math.max(1000, (delaySeconds + 5) * 1000))
+  }
+
+  /** 供其他下载来源（磁力）在状态变化时触发一次电源检查 */
+  pokePowerCheck(): void {
+    if (!this.config.get().download.shutdownOnComplete) return
+    if (this.shutdownAt) {
+      // 倒计时期间开始新的磁力任务时，与夸克任务保持一致：撤销电源操作
+      if (this.getExternalActivity?.().active) {
+        this.cancelShutdown('检测到新的下载任务，已取消电源操作')
+      }
+      return
+    }
+    this.maybeScheduleShutdown()
+  }
+
   private noteStatusChange(task: Task): void {
     if (ACTIVE_STATUS_SET.has(task.status)) {
       if (this.shutdownAt) this.cancelShutdown('检测到新的下载任务，已取消电源操作')
       return
     }
     if (!FINISHED_STATUS_SET.has(task.status)) return
-    if (!this.finishedTasks.has(task.id)) {
+    // 只有成功完成的任务才算「本次运行有任务完成」，失败/取消不应授权电源操作
+    if (task.status === 'completed' && !this.finishedTasks.has(task.id)) {
       this.finishedTasks.add(task.id)
       this.finishedThisSession += 1
     }
@@ -186,7 +215,8 @@ export class TaskManager {
     if (!cfg.shutdownOnComplete || this.shutdownAt) return
     const decision = evaluateShutdown(this.tasks, {
       enabled: cfg.shutdownOnComplete,
-      finishedThisSession: this.finishedThisSession
+      finishedThisSession: this.finishedThisSession,
+      external: this.getExternalActivity?.()
     })
     if (decision === 'blocked') {
       const blocked = this.tasks.filter((task) => task.status === 'paused' || task.status === 'partial' || task.status === 'failed')
@@ -207,6 +237,13 @@ export class TaskManager {
     if (plan.nativeDelay) {
       this.shutdownAt = Date.now() + delay * 1000
       this.scheduledAction = action
+      if (process.env.QUARKPILOT_POWER_DRYRUN === '1') {
+        logger.info('系统', `[dry-run] 将执行 ${plan.command} ${plan.args.join(' ')}`)
+        this.onShutdown?.(this.getShutdownState())
+        this.scheduleNativeStateCleanup(delay)
+        logger.info('系统', `全部任务已完成，${delay} 秒后${label}（dry-run 未实际执行）`)
+        return
+      }
       try {
         const child = spawn(plan.command, plan.args, { windowsHide: true })
         child.on('error', (error) => {
@@ -214,6 +251,10 @@ export class TaskManager {
           this.scheduledAction = null
           this.onShutdown?.(null)
           logger.warn('系统', `调用${label}命令失败：${error.message}`)
+        })
+        child.on('close', (code) => {
+          if (!code) return
+          logger.warn('系统', `${label}命令返回 ${code}，可能未生效${action === 'hibernate' ? '（休眠需先执行 powercfg /hibernate on 启用）' : ''}`)
         })
       } catch (error) {
         this.shutdownAt = 0
@@ -223,6 +264,7 @@ export class TaskManager {
         return
       }
       this.onShutdown?.(this.getShutdownState())
+      this.scheduleNativeStateCleanup(delay)
       logger.info('系统', `全部任务已完成，${delay} 秒后${label}（可在界面取消）`)
       return
     }
@@ -233,13 +275,23 @@ export class TaskManager {
       this.shutdownAt = 0
       this.scheduledAction = null
       this.onShutdown?.(null)
+      if (process.env.QUARKPILOT_POWER_DRYRUN === '1') {
+        logger.info('系统', `[dry-run] 将执行 ${plan.command} ${plan.args.join(' ')}`)
+        return
+      }
       try {
         const child = spawn(plan.command, plan.args, { windowsHide: true })
         child.on('error', (error) => logger.warn('系统', `执行${label}失败：${error.message}`))
+        child.on('close', (code) => {
+          if (code) {
+            logger.warn('系统', `${label}命令返回 ${code}，可能未生效${action === 'hibernate' ? '（休眠需先执行 powercfg /hibernate on 启用）' : ''}`)
+          } else {
+            logger.info('系统', `全部任务已完成，已执行${label}`)
+          }
+        })
       } catch (error) {
         logger.warn('系统', `执行${label}失败：${error instanceof Error ? error.message : String(error)}`)
       }
-      logger.info('系统', `全部任务已完成，已执行${label}`)
     }
 
     if (delay === 0) {
@@ -276,7 +328,7 @@ export class TaskManager {
           speedBps: 0,
           deleteMode: item.deleteMode === 'permanent' ? 'permanent' : 'recycle'
         }
-        if (['saving', 'listing', 'downloading', 'deleting'].includes(task.status)) {
+        if (['created', 'saving', 'listing', 'downloading', 'deleting'].includes(task.status)) {
           task.status = 'paused'
           task.message = '客户端上次退出，任务已暂停，可继续下载'
         }
@@ -427,6 +479,8 @@ export class TaskManager {
       task.message = '正在读取云端文件列表'
       this.emit(task, true)
       const flattened = await this.flattenDir(client, task.cloudDirFid, '')
+      // 列目录期间用户可能已暂停/取消，不能再继续进入下载阶段
+      if (isStopped(task)) return
       if (!flattened.length) {
         task.status = 'deleting'
         task.totalBytes = 0
@@ -583,6 +637,7 @@ export class TaskManager {
   }
 
   private async startDownloads(task: Task, client: QuarkClient): Promise<void> {
+    if (isStopped(task)) return
     const controller = new AbortController()
     this.controllers.set(task.id, controller)
     task.status = 'downloading'
@@ -795,9 +850,13 @@ export class TaskManager {
 
   private async deleteCloudInternal(client: QuarkClient, task: Task): Promise<void> {
     if (!task.cloudDirFid) {
-      task.status = 'downloaded'
-      task.message = '下载完成，但未找到云端缓存目录，请手动清理'
+      // 没有云端缓存可清理时也要把任务收尾，否则会永远停在「待清理」并阻塞电源操作
+      task.status = 'completed'
+      task.message = '下载完成（未找到云端缓存目录，请手动检查）'
+      task.speedBps = 0
+      this.autoSwitches.delete(task.id)
       this.emit(task, true)
+      this.onFinished?.(this.clone(task))
       return
     }
     task.status = 'deleting'
@@ -884,7 +943,7 @@ export class TaskManager {
       throw new Error('当前状态无法取消')
     }
     task.status = 'canceled'
-    task.message = '已取消，云端缓存已保留'
+    task.message = task.cloudDirFid ? '已取消，云端缓存已保留' : '已取消'
     task.speedBps = 0
     this.controllers.get(id)?.abort()
     this.emit(task, true)

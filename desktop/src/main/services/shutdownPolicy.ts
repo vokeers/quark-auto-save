@@ -13,22 +13,30 @@ export const FINISHED_STATUS_SET = new Set<TaskStatus>(FINISHED_STATUSES)
 
 export type ShutdownDecision = 'ok' | 'disabled' | 'no-finish' | 'busy' | 'blocked' | 'no-completed'
 
+/** 其他下载来源（磁力任务）的活动快照 */
+export interface ExternalActivity {
+  active: boolean
+  blocked: boolean
+  completed: number
+}
+
 /**
- * 判断是否该在任务全部结束后关机：
- * - 只有本次运行中确实有任务结束（finishedThisSession > 0）才会触发，避免启动即关机
+ * 判断是否该在任务全部结束后执行电源操作：
+ * - 只有本次运行中确实有任务结束（finishedThisSession 或磁力完成数 > 0）才会触发，避免启动即关机
  * - 仍有任务在下载/转存/清理时等待
  * - 存在暂停/部分失败/失败任务时跳过，避免"失败了还关机"
- * - 至少有一个任务成功完成
+ * - 至少有一个任务成功完成（夸克或磁力）
  */
 export function evaluateShutdown(
   tasks: Task[],
-  options: { enabled: boolean; finishedThisSession: number }
+  options: { enabled: boolean; finishedThisSession: number; external?: ExternalActivity }
 ): ShutdownDecision {
   if (!options.enabled) return 'disabled'
-  if (options.finishedThisSession === 0) return 'no-finish'
-  if (tasks.some((task) => ACTIVE_STATUS_SET.has(task.status))) return 'busy'
-  if (tasks.some((task) => BLOCKED_STATUS_SET.has(task.status))) return 'blocked'
-  if (!tasks.some((task) => task.status === 'completed')) return 'no-completed'
+  const external = options.external
+  if (options.finishedThisSession + (external?.completed ?? 0) === 0) return 'no-finish'
+  if (tasks.some((task) => ACTIVE_STATUS_SET.has(task.status)) || external?.active) return 'busy'
+  if (tasks.some((task) => BLOCKED_STATUS_SET.has(task.status)) || external?.blocked) return 'blocked'
+  if (!tasks.some((task) => task.status === 'completed') && !(external?.completed ?? 0)) return 'no-completed'
   return 'ok'
 }
 

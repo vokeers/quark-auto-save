@@ -34,6 +34,127 @@ export interface PanHubConfig {
   ticketExp: number
 }
 
+export interface MagnetConfig {
+  /** 手动指定入口（优先于自动解算，留空则只用自动） */
+  manualBase: string
+  /** 是否自动从地址公报页解算当前镜像 */
+  autoMirror: boolean
+  /** 上次验证可用的入口 */
+  base: string
+  /** 入口缓存过期时间（毫秒时间戳） */
+  baseExpireAt: number
+  /** 磁力下载目录 */
+  dir: string
+  /** 同时下载的磁力任务数 */
+  maxConcurrent: number
+  /** 完成后是否继续做种 */
+  seedAfterComplete: boolean
+  /** 磁力搜索结果屏蔽成人内容（默认开启） */
+  blockAdult: boolean
+}
+
+/** 地址公报页解算出的候选入口 */
+export interface MagnetCandidate {
+  url: string
+  host: string
+  code: string
+  domain: string
+  source: 'current' | 'previous' | 'manual' | 'cached'
+  ok?: boolean
+  latencyMs?: number
+  error?: string
+}
+
+export interface MagnetBaseInfo {
+  base: string
+  candidates: MagnetCandidate[]
+  manualBase: string
+  autoMirror: boolean
+  resolvedAt: number
+  error?: string
+}
+
+export interface MagnetItem {
+  hash: string
+  title: string
+  category: string
+  size: string
+  addedAt: string
+  lastSeen: string
+  detailPath: string
+}
+
+export interface MagnetSearchFilters {
+  /** 0 全部 / 1 影视 / 2 音乐 / 3 图像 / 4 文档书籍 / 5 压缩文件 / 6 安装包 / 7 其他 */
+  category: number
+  /** 0 相关度 / 1 体积最大 / 2 最新添加 / 3 热度 / 4 最近发现 */
+  order: number
+  /** '' / day / week / month / year / year3 / year5 */
+  dateRange: string
+  minSize: string
+  maxSize: string
+  ext: string
+  /** 是否屏蔽成人内容；未传时使用设置中的默认值（默认开启） */
+  blockAdult?: boolean
+}
+
+export interface MagnetSearchResult {
+  items: MagnetItem[]
+  total: number
+  page: number
+  hasMore: boolean
+  base: string
+  keyword: string
+  elapsedMs: number
+  /** 当前页因“屏蔽成人内容”而隐藏的结果数 */
+  filteredAdult?: number
+}
+
+export type MagnetTaskStatus =
+  | 'queued'
+  | 'metadata'
+  | 'selecting'
+  | 'downloading'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+
+export interface MagnetTaskFile {
+  index: number
+  name: string
+  length: number
+  selected: boolean
+}
+
+export interface MagnetTask {
+  id: string
+  title: string
+  hash: string
+  magnet: string
+  dir: string
+  status: MagnetTaskStatus
+  progress: number
+  downloaded: number
+  total: number
+  speedBps: number
+  uploadSpeedBps: number
+  peers: number
+  seed: boolean
+  files: MagnetTaskFile[]
+  error?: string
+  /** 下载中长时间没有速度，建议换资源 */
+  stalled?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MagnetTaskCreateInput {
+  hash: string
+  title: string
+  magnet?: string
+}
+
 export interface AppConfig {
   autoLaunch: boolean
   minimizeToTray: boolean
@@ -56,6 +177,7 @@ export interface RuntimeConfig {
   }
   download: DownloadConfig
   panhub: PanHubConfig
+  magnet: MagnetConfig
   app: AppConfig
 }
 
@@ -76,6 +198,7 @@ export interface PublicConfig {
   }
   download: DownloadConfig
   panhub: { base: string; ticketExp: number }
+  magnet: MagnetConfig
   app: AppConfig
 }
 
@@ -84,6 +207,7 @@ export interface ConfigPatch {
   checkin?: Partial<SignParams> & { auto?: boolean; time?: string; clear?: boolean }
   download?: Partial<DownloadConfig>
   panhub?: { base?: string }
+  magnet?: Partial<MagnetConfig>
   app?: Partial<AppConfig>
 }
 
@@ -286,12 +410,28 @@ export interface IpcApi {
   }
   app: {
     info: () => Promise<AppInfo>
-    setAutoLaunch: (enabled: boolean) => Promise<boolean>
     openExternal: (url: string) => Promise<void>
   }
   system: {
     shutdownState: () => Promise<ShutdownState | null>
     cancelShutdown: () => Promise<void>
+  }
+  magnet: {
+    base: () => Promise<MagnetBaseInfo>
+    refreshBase: (force?: boolean) => Promise<MagnetBaseInfo>
+    useBase: (url: string) => Promise<MagnetBaseInfo>
+    search: (keyword: string, page?: number, filters?: MagnetSearchFilters) => Promise<MagnetSearchResult>
+    detail: (hash: string) => Promise<{ magnet: string; title: string }>
+    openSystem: (magnet: string) => Promise<void>
+  }
+  magnetTasks: {
+    list: () => Promise<MagnetTask[]>
+    create: (input: MagnetTaskCreateInput) => Promise<MagnetTask>
+    start: (id: string, files?: number[]) => Promise<MagnetTask>
+    pause: (id: string) => Promise<MagnetTask>
+    resume: (id: string) => Promise<MagnetTask>
+    remove: (id: string, deleteFiles?: boolean) => Promise<void>
+    openFolder: (id: string) => Promise<void>
   }
   logs: {
     list: () => Promise<LogLine[]>
@@ -303,7 +443,7 @@ export interface IpcApi {
     onLog: (cb: (line: LogLine) => void) => () => void
     onSign: (cb: (result: SignResult) => void) => () => void
     onAccount: (cb: (account: PublicConfig['account']) => void) => () => void
-    onNavigate: (cb: (page: string) => void) => () => void
     onShutdown: (cb: (state: ShutdownState | null) => void) => () => void
+    onMagnetTask: (cb: (task: MagnetTask) => void) => () => void
   }
 }

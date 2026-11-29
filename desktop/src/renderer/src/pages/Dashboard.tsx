@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import type { PublicConfig, SignStatus, Task } from '../../../shared/types'
-import { Badge, Button, Card, EmptyState, ProgressBar, TextInput } from '../components/ui'
+import { Badge, Button, Card, EmptyState, ProgressBar } from '../components/ui'
 import { Icon } from '../components/Icons'
-import { formatBytes, formatDateTime, formatEta, memberLabel, percent, relativeTime, statusInfo } from '../utils'
+import { formatBytes, formatDateTime, formatEta, memberLabel, relativeTime, statusInfo } from '../utils'
 
 interface DashboardProps {
   config: PublicConfig

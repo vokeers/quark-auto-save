@@ -109,7 +109,6 @@ export class PanHubClient {
     let ticket = await this.ensureTicket()
     let lastResults: SearchResult[] = []
     let lastSafeMode = false
-    let protectedOnly = false
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const url = new URL(`${this.base}/api/search.stream`)
@@ -144,7 +143,8 @@ export class PanHubClient {
 
       let doneSent = false
       let hadError = false
-      protectedOnly = true
+      let hadUsable = false
+      let hadProtected = false
 
       const handleBlock = (block: string): void => {
         const eventName = block.match(/^event:\s*(.+)$/m)?.[1]?.trim() || 'message'
@@ -169,7 +169,9 @@ export class PanHubClient {
             .map((item) => normalizeItem(item))
             .filter((item): item is SearchResult => Boolean(item))
           if (normalized.some((item) => item.url || !item.title.includes('资源已被保护'))) {
-            protectedOnly = false
+            hadUsable = true
+          } else if (normalized.length) {
+            hadProtected = true
           }
           lastResults = mergeResults(lastResults, normalized)
           lastSafeMode = Boolean(payload.safeMode)
@@ -221,7 +223,8 @@ export class PanHubClient {
         })
       }
 
-      if (protectedOnly && attempt === 0) {
+      // 只有“拿到了结果但全是保护占位”才值得换票重试；0 条结果属于正常空搜索
+      if (hadProtected && !hadUsable && attempt === 0) {
         await sleep(300)
         ticket = await this.ensureTicket(true)
         continue

@@ -5,6 +5,7 @@ import type {
   AppConfig,
   ConfigPatch,
   DownloadConfig,
+  MagnetConfig,
   PanHubConfig,
   PublicConfig,
   RuntimeConfig,
@@ -35,6 +36,7 @@ interface StoredConfig {
   }
   download: DownloadConfig
   panhub: PanHubConfig
+  magnet: MagnetConfig
   app: AppConfig
 }
 
@@ -59,6 +61,17 @@ function decrypt(value: string): string {
     return Buffer.from(value.slice(PLAIN_PREFIX.length), 'base64').toString('utf8')
   }
   return value
+}
+
+function normalizeBase(value: string): string {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  try {
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
+    return `${url.protocol}//${url.host}`
+  } catch {
+    return ''
+  }
 }
 
 function defaultConfig(): RuntimeConfig {
@@ -92,6 +105,16 @@ function defaultConfig(): RuntimeConfig {
       base: 'https://panhub.shenzjd.com',
       ticket: '',
       ticketExp: 0
+    },
+    magnet: {
+      manualBase: '',
+      autoMirror: true,
+      base: '',
+      baseExpireAt: 0,
+      dir: path.join(app.getPath('downloads'), 'QuarkPilot', 'Magnet'),
+      maxConcurrent: 2,
+      seedAfterComplete: false,
+      blockAdult: true
     },
     app: {
       autoLaunch: false,
@@ -164,6 +187,16 @@ export class ConfigStore {
         ticket: stored.panhub?.ticket ?? '',
         ticketExp: Number(stored.panhub?.ticketExp) || 0
       },
+      magnet: {
+        manualBase: normalizeBase(stored.magnet?.manualBase || ''),
+        autoMirror: stored.magnet?.autoMirror ?? true,
+        base: normalizeBase(stored.magnet?.base || ''),
+        baseExpireAt: Number(stored.magnet?.baseExpireAt) || 0,
+        dir: stored.magnet?.dir?.trim() || defaults.magnet.dir,
+        maxConcurrent: Math.min(3, Math.max(1, Number(stored.magnet?.maxConcurrent) || 2)),
+        seedAfterComplete: Boolean(stored.magnet?.seedAfterComplete),
+        blockAdult: stored.magnet?.blockAdult ?? true
+      },
       app: {
         autoLaunch: Boolean(stored.app?.autoLaunch),
         minimizeToTray: stored.app?.minimizeToTray ?? true,
@@ -193,6 +226,7 @@ export class ConfigStore {
       },
       download: this.runtime.download,
       panhub: this.runtime.panhub,
+      magnet: this.runtime.magnet,
       app: this.runtime.app
     }
     fs.mkdirSync(path.dirname(this.file), { recursive: true })
@@ -222,6 +256,7 @@ export class ConfigStore {
       },
       download: { ...c.download },
       panhub: { base: c.panhub.base, ticketExp: c.panhub.ticketExp },
+      magnet: { ...c.magnet },
       app: { ...c.app }
     }
   }
@@ -277,6 +312,31 @@ export class ConfigStore {
       this.runtime.panhub.base = patch.panhub.base.trim().replace(/\/+$/, '')
     }
 
+    if (patch.magnet) {
+      const m = patch.magnet
+      if (typeof m.manualBase === 'string') {
+        const manualBase = normalizeBase(m.manualBase)
+        if (manualBase !== this.runtime.magnet.manualBase) this.runtime.magnet.baseExpireAt = 0
+        this.runtime.magnet.manualBase = manualBase
+      }
+      if (typeof m.autoMirror === 'boolean') {
+        if (m.autoMirror !== this.runtime.magnet.autoMirror) this.runtime.magnet.baseExpireAt = 0
+        this.runtime.magnet.autoMirror = m.autoMirror
+      }
+      if (typeof m.base === 'string') {
+        const base = normalizeBase(m.base)
+        if (base !== this.runtime.magnet.base) this.runtime.magnet.baseExpireAt = 0
+        this.runtime.magnet.base = base
+      }
+      if (typeof m.baseExpireAt === 'number') this.runtime.magnet.baseExpireAt = m.baseExpireAt
+      if (typeof m.dir === 'string' && m.dir.trim()) this.runtime.magnet.dir = m.dir.trim()
+      if (typeof m.maxConcurrent === 'number') {
+        this.runtime.magnet.maxConcurrent = Math.min(3, Math.max(1, Math.round(m.maxConcurrent)))
+      }
+      if (typeof m.seedAfterComplete === 'boolean') this.runtime.magnet.seedAfterComplete = m.seedAfterComplete
+      if (typeof m.blockAdult === 'boolean') this.runtime.magnet.blockAdult = m.blockAdult
+    }
+
     if (patch.app) {
       const a = patch.app
       if (typeof a.autoLaunch === 'boolean') this.runtime.app.autoLaunch = a.autoLaunch
@@ -299,15 +359,6 @@ export class ConfigStore {
     this.runtime.account.totalCapacity = totalCapacity
     this.runtime.account.useCapacity = useCapacity
     this.save()
-  }
-
-  setNickname(nickname: string): void {
-    this.setAccountInfo(
-      nickname,
-      this.runtime.account.memberType,
-      this.runtime.account.totalCapacity,
-      this.runtime.account.useCapacity
-    )
   }
 
   setCheckinResult(lastDate: string, lastResult: string): void {

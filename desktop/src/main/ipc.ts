@@ -3,10 +3,19 @@ import { randomUUID } from 'node:crypto'
 import type { ConfigStore } from './config'
 import type { CheckinService } from './services/checkin'
 import type { TaskManager } from './services/taskManager'
+import type { MagnetSite } from './services/magnetSite'
+import type { TorrentManager } from './services/torrentManager'
 import { PanHubClient } from './services/panhub'
 import { QuarkClient } from './services/quark'
 import { logger } from './logger'
-import type { ConfigPatch, ShareItem, SignParams, TaskCreateInput } from '../shared/types'
+import type {
+  ConfigPatch,
+  MagnetSearchFilters,
+  MagnetTaskCreateInput,
+  ShareItem,
+  SignParams,
+  TaskCreateInput
+} from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
 let panhubClient: PanHubClient | null = null
@@ -44,8 +53,10 @@ export function registerIpc(options: {
   config: ConfigStore
   checkin: CheckinService
   tasks: TaskManager
+  magnet: MagnetSite
+  torrents: TorrentManager
 }): void {
-  const { config, checkin, tasks } = options
+  const { config, checkin, tasks, magnet, torrents } = options
 
   const getPanHub = (): PanHubClient => {
     const base = config.get().panhub.base
@@ -83,6 +94,30 @@ export function registerIpc(options: {
     tasks.cancelShutdown('用户取消电源操作')
   })
 
+  ipcMain.handle('magnet:base', () => magnet.getBaseInfo())
+  ipcMain.handle('magnet:refreshBase', (_event, force?: boolean) => magnet.resolveBase(Boolean(force)))
+  ipcMain.handle('magnet:useBase', (_event, url: string) => magnet.useBase(String(url)))
+  ipcMain.handle('magnet:search', (_event, keyword: string, page?: number, filters?: MagnetSearchFilters) =>
+    magnet.search(String(keyword), Number(page) || 1, filters)
+  )
+  ipcMain.handle('magnet:detail', (_event, hash: string) => magnet.detail(String(hash)))
+  ipcMain.handle('magnet:openSystem', async (_event, link: string) => {
+    if (!/^magnet:\?xt=urn:btih:/i.test(String(link))) throw new Error('不是合法的磁力链接')
+    await shell.openExternal(String(link))
+  })
+
+  ipcMain.handle('magnetTasks:list', () => torrents.list())
+  ipcMain.handle('magnetTasks:create', (_event, input: MagnetTaskCreateInput) => torrents.create(input))
+  ipcMain.handle('magnetTasks:start', (_event, id: string, files?: number[]) =>
+    torrents.start(String(id), Array.isArray(files) ? files.map((item) => Number(item)) : undefined)
+  )
+  ipcMain.handle('magnetTasks:pause', (_event, id: string) => torrents.pause(String(id)))
+  ipcMain.handle('magnetTasks:resume', (_event, id: string) => torrents.resume(String(id)))
+  ipcMain.handle('magnetTasks:remove', (_event, id: string, deleteFiles?: boolean) =>
+    torrents.remove(String(id), Boolean(deleteFiles))
+  )
+  ipcMain.handle('magnetTasks:openFolder', (_event, id: string) => torrents.openFolder(String(id)))
+
   ipcMain.handle('config:chooseFolder', async () => {
     const result = await dialog.showOpenDialog({
       title: '选择下载目录',
@@ -104,11 +139,12 @@ export function registerIpc(options: {
     const info = await client.accountInfo()
     const member = await client.memberInfo().catch(() => null)
     if (input) config.patch({ account: { cookie: input } })
+    const existing = config.get().account
     config.setAccountInfo(
       info.nickname,
-      member?.memberType || config.get().account.memberType,
-      member?.totalCapacity || 0,
-      member?.useCapacity || 0
+      member?.memberType || existing.memberType,
+      member?.totalCapacity ?? existing.totalCapacity,
+      member?.useCapacity ?? existing.useCapacity
     )
     logger.info('账号', `CK 校验成功：${info.nickname}（${member?.memberType || '类型未知'}）`)
     return { ...info, ...(member || {}) }
@@ -230,15 +266,6 @@ export function registerIpc(options: {
     userData: app.getPath('userData'),
     platform: process.platform
   }))
-
-  ipcMain.handle('app:setAutoLaunch', (_event, enabled: boolean) => {
-    const value = Boolean(enabled)
-    if (app.isPackaged) {
-      app.setLoginItemSettings({ openAtLogin: value, args: ['--hidden'] })
-    }
-    config.patch({ app: { autoLaunch: value } })
-    return app.isPackaged ? app.getLoginItemSettings().openAtLogin : value
-  })
 
   ipcMain.handle('app:openExternal', async (_event, url: string) => {
     const target = String(url || '')

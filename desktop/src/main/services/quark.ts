@@ -413,17 +413,27 @@ export class QuarkClient {
     }
     if (!permanent) return
 
-    let records: Array<Record<string, unknown>> = []
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      records = await this.recycleList()
-      if (records.some((record) => record.fid === fid)) break
-      await sleep(500)
+    // 回收站可能有多页记录，必须在所有页里找目标 fid，否则「永久删除」会静默失败
+    let recordIds: string[] = []
+    for (let attempt = 0; attempt < 4 && !recordIds.length; attempt += 1) {
+      recordIds = await this.findRecycleRecords(fid)
+      if (!recordIds.length) await sleep(500)
     }
-    const recordIds = records
-      .filter((record) => record.fid === fid)
-      .map((record) => String(record.record_id || ''))
-      .filter(Boolean)
     if (recordIds.length) await this.recycleRemove(recordIds)
+  }
+
+  private async findRecycleRecords(fid: string): Promise<string[]> {
+    for (let page = 1; page <= 20; page += 1) {
+      const records = await this.recycleList(page, 100)
+      if (!records.length) return []
+      const ids = records
+        .filter((record) => record.fid === fid)
+        .map((record) => String(record.record_id || ''))
+        .filter(Boolean)
+      if (ids.length) return ids
+      if (records.length < 100) return []
+    }
+    return []
   }
 
   static parseShareUrl(input: string): { pwdId: string; passcode: string; shareUrl: string } {

@@ -3,7 +3,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useMemo,
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
@@ -311,10 +310,6 @@ export function Modal({
   )
 }
 
-export function Divider({ label }: { label?: string }): ReactNode {
-  return <div className="divider">{label ? <span>{label}</span> : null}</div>
-}
-
 export function KeyValue({ label, children }: { label: string; children: ReactNode }): ReactNode {
   return (
     <div className="kv">
@@ -322,34 +317,4 @@ export function KeyValue({ label, children }: { label: string; children: ReactNo
       <span className="kv-value">{children}</span>
     </div>
   )
-}
-
-export function useMounted(): boolean {
-  const [mounted, setMounted] = useState(false)
-  useEffect(() => setMounted(true), [])
-  return mounted
-}
-
-export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
-  useEffect(() => {
-    const media = window.matchMedia(query)
-    const handler = (): void => setMatches(media.matches)
-    media.addEventListener('change', handler)
-    return () => media.removeEventListener('change', handler)
-  }, [query])
-  return matches
-}
-
-export function useDebounced<T>(value: T, delay = 300): T {
-  const [debounced, setDebounced] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay)
-    return () => clearTimeout(timer)
-  }, [value, delay])
-  return debounced
-}
-
-export function useStableCallback<T extends (...args: never[]) => unknown>(callback: T): T {
-  return useMemo(() => callback, [callback])
 }

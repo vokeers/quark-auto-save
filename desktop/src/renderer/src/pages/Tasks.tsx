@@ -159,8 +159,8 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>下载任务</h1>
-          <p>转存、下载、清理云端缓存的完整状态。应用重启后可继续未完成任务。</p>
+          <h1>网盘下载</h1>
+          <p>夸克分享转存、下载与云端缓存清理；应用重启后可继续未完成任务。</p>
         </div>
         <div className="page-actions">
           <Badge tone={member.tone} dot>
@@ -288,7 +288,7 @@ export function TasksPage({ tasks, memberType, connections, onRefresh, onConfigC
                           移除
                         </Button>
                       ) : null}
-                      {task.status !== 'completed' && task.status !== 'canceled' && !isBusy ? (
+                      {['downloading', 'saving', 'listing', 'paused', 'partial', 'failed'].includes(task.status) && !isBusy ? (
                         <Button size="sm" variant="ghost" icon="stop" onClick={() => cancel(task)}>
                           取消
                         </Button>

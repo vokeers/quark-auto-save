@@ -8,7 +8,7 @@ import type {
   ShareTree,
   Task
 } from '../../../shared/types'
-import { Badge, Button, Card, EmptyState, ProgressBar, Spinner, TextInput, useToast } from '../components/ui'
+import { Badge, Button, Card, EmptyState, Spinner, TextInput, useToast } from '../components/ui'
 import { Icon } from '../components/Icons'
 import { formatBytes, formatDateTime, safeTitle } from '../utils'
 
@@ -291,7 +291,7 @@ export function SearchPage({ config, initialKeyword, onTaskCreated }: SearchPage
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>搜索资源</h1>
+          <h1>网盘搜索</h1>
           <p>搜索源：PanHub · 只显示夸克网盘结果。选中后自动转存并下载。</p>
         </div>
         <div className="page-actions">

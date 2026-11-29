@@ -93,12 +93,6 @@ export function percent(done: number, total: number): number {
   return Math.max(0, Math.min(100, (done / total) * 100))
 }
 
-export function shortNumber(value: number): string {
-  if (value >= 100000000) return `${(value / 100000000).toFixed(1)} 亿`
-  if (value >= 10000) return `${(value / 10000).toFixed(1)} 万`
-  return String(value)
-}
-
 export function safeTitle(text: string, max = 60): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }

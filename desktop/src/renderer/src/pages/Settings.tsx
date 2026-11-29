@@ -22,6 +22,12 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
   const [minimizeToTray, setMinimizeToTray] = useState(config.app.minimizeToTray)
   const [theme, setTheme] = useState<ThemeMode>(config.app.theme)
   const [panhubBase, setPanhubBase] = useState(config.panhub.base)
+  const [magnetManualBase, setMagnetManualBase] = useState(config.magnet.manualBase)
+  const [magnetAutoMirror, setMagnetAutoMirror] = useState(config.magnet.autoMirror)
+  const [magnetDir, setMagnetDir] = useState(config.magnet.dir)
+  const [magnetMaxConcurrent, setMagnetMaxConcurrent] = useState(config.magnet.maxConcurrent)
+  const [magnetSeed, setMagnetSeed] = useState(config.magnet.seedAfterComplete)
+  const [magnetBlockAdult, setMagnetBlockAdult] = useState(config.magnet.blockAdult)
   const [saving, setSaving] = useState(false)
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
 
@@ -37,6 +43,12 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
     setMinimizeToTray(config.app.minimizeToTray)
     setTheme(config.app.theme)
     setPanhubBase(config.panhub.base)
+    setMagnetManualBase(config.magnet.manualBase)
+    setMagnetAutoMirror(config.magnet.autoMirror)
+    setMagnetDir(config.magnet.dir)
+    setMagnetMaxConcurrent(config.magnet.maxConcurrent)
+    setMagnetSeed(config.magnet.seedAfterComplete)
+    setMagnetBlockAdult(config.magnet.blockAdult)
   }, [config])
 
   useEffect(() => {
@@ -48,7 +60,16 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
     if (selected) setRoot(selected)
   }
 
+  const chooseMagnetFolder = async (): Promise<void> => {
+    const selected = await window.api.config.chooseFolder()
+    if (selected) setMagnetDir(selected)
+  }
+
   const save = async (): Promise<void> => {
+    if (!magnetDir.trim()) {
+      toast('磁力下载目录不能为空', 'warn')
+      return
+    }
     setSaving(true)
     try {
       const updated = await window.api.config.update({
@@ -68,6 +89,14 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
         },
         panhub: {
           base: panhubBase.trim()
+        },
+        magnet: {
+          manualBase: magnetManualBase.trim(),
+          autoMirror: magnetAutoMirror,
+          dir: magnetDir.trim(),
+          maxConcurrent: magnetMaxConcurrent,
+          seedAfterComplete: magnetSeed,
+          blockAdult: magnetBlockAdult
         }
       })
       onConfigChanged(updated)
@@ -243,7 +272,7 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
         </Card>
       </div>
 
-      <Card title="搜索源" subtitle="PanHub 为第三方聚合搜索，接口可能变化">
+      <Card title="网盘搜索源" subtitle="PanHub 为第三方聚合搜索，接口可能变化">
         <TextInput
           label="PanHub 地址"
           value={panhubBase}
@@ -267,7 +296,95 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
           <Icon name="alert" size={16} />
           <span>
             PanHub 的搜索结果只提供资源 ID，客户端需要调用它的解析接口换取真实分享链接。若解析额度用完，
-            可以稍后再试，或在「搜索资源」里手动粘贴分享链接。
+            可以稍后再试，或在「网盘搜索」里手动粘贴分享链接。
+          </span>
+        </div>
+      </Card>
+
+      <Card
+        title="磁力下载"
+        subtitle="内置 BT 引擎；入口自动从地址公报解算，失效时自动换站"
+        actions={
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="external"
+            onClick={() => void window.api.app.openExternal('https://xn--tfro3sa1590a.com/')}
+          >
+            打开地址公报
+          </Button>
+        }
+      >
+        <TextInput
+          label="手动入口（优先于自动解算）"
+          value={magnetManualBase}
+          onChange={(event) => setMagnetManualBase(event.target.value)}
+          placeholder="留空则只使用自动解算，例如 https://xxxx.6665087.xyz"
+          hint="地址公报每 30 分钟轮换子域名；手动入口会优先使用，清空并保存后恢复自动。"
+        />
+        <div className="folder-picker">
+          <TextInput
+            label="磁力下载目录"
+            value={magnetDir}
+            onChange={(event) => setMagnetDir(event.target.value)}
+            placeholder="例如：D:\\Downloads\\QuarkPilot\\Magnet"
+            hint="每个磁力任务会在此目录下创建以资源名命名的子目录。"
+          />
+          <Button variant="outline" icon="folder" onClick={() => void chooseMagnetFolder()}>
+            选择
+          </Button>
+        </div>
+        <div className="form-grid two">
+          <label className="field">
+            <span className="field-label">同时下载任务数</span>
+            <select
+              className="input select"
+              value={magnetMaxConcurrent}
+              onChange={(event) => setMagnetMaxConcurrent(Number(event.target.value))}
+            >
+              {[1, 2, 3].map((value) => (
+                <option key={value} value={value}>
+                  {value} 个
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">超出的任务会进入队列，完成一个再补位。</span>
+          </label>
+          <div className="field">
+            <span className="field-label">当前入口</span>
+            <code className="magnet-current-inline" title={config.magnet.base}>
+              {config.magnet.base || '尚未解算'}
+            </code>
+            <span className="field-hint">搜索或刷新时会自动探活并更新。</span>
+          </div>
+        </div>
+        <div className="settings-list">
+          <div className="settings-row">
+            <div>
+              <strong>自动解算地址公报</strong>
+              <span>读取磁力宝宝「地址公报」页，探活当前与上一时段的镜像入口。</span>
+            </div>
+            <Switch checked={magnetAutoMirror} onChange={setMagnetAutoMirror} />
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>完成后继续做种</strong>
+              <span>关闭时完成即释放 BT 引擎；开启会增加上传流量。</span>
+            </div>
+            <Switch checked={magnetSeed} onChange={setMagnetSeed} />
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>屏蔽成人内容</strong>
+              <span>默认开启；按结果标题关键词粗过滤，可在磁力搜索页临时取消勾选。</span>
+            </div>
+            <Switch checked={magnetBlockAdult} onChange={setMagnetBlockAdult} />
+          </div>
+        </div>
+        <div className="notice">
+          <Icon name="shield" size={16} />
+          <span>
+            磁力任务与夸克任务共用「全部完成后关机/睡眠/休眠」判断；磁力内容来自第三方站点，请自行确认合法性。
           </span>
         </div>
       </Card>

@@ -25,7 +25,6 @@ export type IconName =
   | 'spark'
   | 'alert'
   | 'arrowRight'
-  | 'plus'
   | 'broom'
   | 'file'
 
@@ -157,11 +156,6 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M4 12h16" />
       <path d="m14 6 6 6-6 6" />
-    </>
-  ),
-  plus: (
-    <>
-      <path d="M12 5v14M5 12h14" />
     </>
   ),
   broom: (
