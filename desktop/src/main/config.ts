@@ -83,7 +83,9 @@ function defaultConfig(): RuntimeConfig {
       root: path.join(app.getPath('downloads'), 'QuarkPilot'),
       fileConcurrency: 2,
       connections: 32,
-      deleteMode: 'recycle'
+      deleteMode: 'recycle',
+      shutdownOnComplete: false,
+      shutdownDelay: 60
     },
     panhub: {
       base: 'https://panhub.shenzjd.com',
@@ -148,7 +150,9 @@ export class ConfigStore {
         root: stored.download?.root || defaults.download.root,
         fileConcurrency: Math.min(4, Math.max(1, Number(stored.download?.fileConcurrency) || 2)),
         connections: Math.max(1, Number(stored.download?.connections) || 32),
-        deleteMode: stored.download?.deleteMode === 'permanent' ? 'permanent' : 'recycle'
+        deleteMode: stored.download?.deleteMode === 'permanent' ? 'permanent' : 'recycle',
+        shutdownOnComplete: Boolean(stored.download?.shutdownOnComplete),
+        shutdownDelay: Math.min(3600, Math.max(0, Math.round(Number(stored.download?.shutdownDelay ?? 60))))
       },
       panhub: {
         base: stored.panhub?.base || defaults.panhub.base,
@@ -252,6 +256,12 @@ export class ConfigStore {
       }
       if (d.deleteMode === 'recycle' || d.deleteMode === 'permanent') {
         this.runtime.download.deleteMode = d.deleteMode
+      }
+      if (typeof d.shutdownOnComplete === 'boolean') {
+        this.runtime.download.shutdownOnComplete = d.shutdownOnComplete
+      }
+      if (typeof d.shutdownDelay === 'number' && Number.isFinite(d.shutdownDelay)) {
+        this.runtime.download.shutdownDelay = Math.min(3600, Math.max(0, Math.round(d.shutdownDelay)))
       }
     }
 

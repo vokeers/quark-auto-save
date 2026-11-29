@@ -1159,6 +1159,16 @@ html[data-theme="light"] .hero-search {
   color: var(--danger);
 }
 
+.shutdown-banner {
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 14px;
+}
+
+.shutdown-banner span {
+  flex: 1 1 auto;
+}
+
 .muted {
   color: var(--text-3);
 }

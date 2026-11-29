@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { IpcApi, LogLine, SearchProgress, SignResult, Task } from '../shared/types'
+import type { IpcApi, LogLine, SearchProgress, ShutdownState, SignResult, Task } from '../shared/types'
 
 const invoke = ipcRenderer.invoke.bind(ipcRenderer)
 
@@ -50,6 +50,10 @@ const api: IpcApi = {
     setAutoLaunch: (enabled) => invoke('app:setAutoLaunch', enabled),
     openExternal: (url) => invoke('app:openExternal', url)
   },
+  system: {
+    shutdownState: () => invoke('system:shutdownState'),
+    cancelShutdown: () => invoke('system:cancelShutdown')
+  },
   logs: {
     list: () => invoke('logs:list'),
     clear: () => invoke('logs:clear')
@@ -60,7 +64,8 @@ const api: IpcApi = {
     onLog: (cb) => on<LogLine>('log:line', cb),
     onSign: (cb) => on<SignResult>('checkin:result', cb),
     onAccount: (cb) => on<Parameters<typeof cb>[0]>('account:update', cb),
-    onNavigate: (cb) => on<string>('app:navigate', cb)
+    onNavigate: (cb) => on<string>('app:navigate', cb),
+    onShutdown: (cb) => on<ShutdownState | null>('app:shutdown', cb)
   }
 }
 

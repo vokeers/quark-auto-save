@@ -37,6 +37,8 @@ function AppShell(): ReactNode {
   const [tasks, setTasks] = useState<Task[]>([])
   const [logs, setLogs] = useState<LogLine[]>([])
   const [signStatus, setSignStatus] = useState<SignStatus | null>(null)
+  const [shutdownAt, setShutdownAt] = useState<number | null>(null)
+  const [clock, setClock] = useState(Date.now())
   const [ready, setReady] = useState(false)
   const [signing, setSigning] = useState(false)
 
@@ -81,6 +83,10 @@ function AppShell(): ReactNode {
         setTasks(nextTasks)
         setLogs(nextLogs.slice(-800))
         setSignStatus(nextSign)
+        void window.api.system
+          .shutdownState()
+          .then((state) => setShutdownAt(state?.executeAt ?? null))
+          .catch(() => undefined)
       } catch (error) {
         toast(error instanceof Error ? error.message : String(error), 'error')
       } finally {
@@ -116,6 +122,10 @@ function AppShell(): ReactNode {
       if (NAV.some((item) => item.id === nextPage)) setPage(nextPage as Page)
     })
 
+    const offShutdown = window.api.events.onShutdown((state) => {
+      setShutdownAt(state?.executeAt ?? null)
+    })
+
     return () => {
       alive = false
       offTask()
@@ -123,8 +133,16 @@ function AppShell(): ReactNode {
       offAccount()
       offLog()
       offNavigate()
+      offShutdown()
     }
   }, [toast, refreshConfig, refreshSignStatus])
+
+  useEffect(() => {
+    if (!shutdownAt) return undefined
+    setClock(Date.now())
+    const timer = setInterval(() => setClock(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [shutdownAt])
 
   useEffect(() => {
     if (!config) return undefined
@@ -143,6 +161,16 @@ function AppShell(): ReactNode {
     setPage(nextPage as Page)
     if (nextPage === 'search' && keyword !== undefined) {
       setSearchSeed({ keyword, nonce: Date.now() })
+    }
+  }
+
+  const cancelShutdown = async (): Promise<void> => {
+    try {
+      await window.api.system.cancelShutdown()
+      setShutdownAt(null)
+      toast('已取消自动关机', 'info')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
     }
   }
 
@@ -235,6 +263,17 @@ function AppShell(): ReactNode {
         </header>
 
         <div className="content">
+          {shutdownAt ? (
+            <div className="notice notice-warn shutdown-banner">
+              <Icon name="alert" size={16} />
+              <span>
+                全部任务已完成，系统将在 {Math.max(0, Math.ceil((shutdownAt - clock) / 1000))} 秒后自动关机。
+              </span>
+              <Button variant="outline" size="sm" onClick={() => void cancelShutdown()}>
+                取消关机
+              </Button>
+            </div>
+          ) : null}
           {page === 'dashboard' ? (
             <Dashboard
               config={config}

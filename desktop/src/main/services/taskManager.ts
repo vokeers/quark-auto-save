@@ -1,10 +1,12 @@
 import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type {
   DeleteMode,
   SelectedItem,
+  ShutdownState,
   Task,
   TaskCreateInput,
   TaskFile
@@ -13,11 +15,13 @@ import type { ConfigStore } from '../config'
 import { logger } from '../logger'
 import { QuarkClient, QuarkError, type QuarkFileItem } from './quark'
 import { downloadFile } from './downloader'
+import { ACTIVE_STATUS_SET, evaluateShutdown, FINISHED_STATUS_SET } from './shutdownPolicy'
 
 interface TaskManagerOptions {
   config: ConfigStore
   onUpdate: (task: Task) => void
   onFinished?: (task: Task) => void
+  onShutdown?: (state: ShutdownState | null) => void
 }
 
 interface FlattenedFile {
@@ -97,6 +101,7 @@ export class TaskManager {
   private readonly config: ConfigStore
   private readonly onUpdate: (task: Task) => void
   private readonly onFinished?: (task: Task) => void
+  private readonly onShutdown?: (state: ShutdownState | null) => void
   private readonly tasksFile: string
   private readonly tasks: Task[] = []
   private readonly controllers = new Map<string, AbortController>()
@@ -105,13 +110,103 @@ export class TaskManager {
   private readonly autoSwitches = new Map<string, number>()
   private readonly lastEmit = new Map<string, number>()
   private persistTimer: NodeJS.Timeout | null = null
+  private shutdownAt = 0
+  private shutdownCheckTimer: NodeJS.Timeout | null = null
+  private finishedThisSession = 0
+  private readonly finishedTasks = new Set<string>()
 
   constructor(options: TaskManagerOptions) {
     this.config = options.config
     this.onUpdate = options.onUpdate
     this.onFinished = options.onFinished
+    this.onShutdown = options.onShutdown
     this.tasksFile = path.join(app.getPath('userData'), 'tasks.json')
     this.load()
+  }
+
+  /** 当前待执行的自动关机计划 */
+  getShutdownState(): ShutdownState | null {
+    return this.shutdownAt ? { executeAt: this.shutdownAt } : null
+  }
+
+  /** 取消已计划的关机（同时撤销 Windows 的关机倒计时） */
+  cancelShutdown(reason?: string): void {
+    if (this.shutdownCheckTimer) {
+      clearTimeout(this.shutdownCheckTimer)
+      this.shutdownCheckTimer = null
+    }
+    if (!this.shutdownAt) return
+    this.shutdownAt = 0
+    if (process.platform === 'win32') {
+      try {
+        const child = spawn('shutdown', ['/a'], { windowsHide: true })
+        child.on('error', () => undefined)
+      } catch {
+        // 忽略取消失败
+      }
+    }
+    this.onShutdown?.(null)
+    logger.info('系统', reason || '已取消自动关机')
+  }
+
+  private noteStatusChange(task: Task): void {
+    if (ACTIVE_STATUS_SET.has(task.status)) {
+      if (this.shutdownAt) this.cancelShutdown('检测到新的下载任务，已取消自动关机')
+      return
+    }
+    if (!FINISHED_STATUS_SET.has(task.status)) return
+    if (!this.finishedTasks.has(task.id)) {
+      this.finishedTasks.add(task.id)
+      this.finishedThisSession += 1
+    }
+    this.maybeScheduleShutdown()
+  }
+
+  private maybeScheduleShutdown(): void {
+    const cfg = this.config.get().download
+    if (!cfg.shutdownOnComplete || this.shutdownAt || this.shutdownCheckTimer) return
+    // 等其它任务状态落定再判断
+    this.shutdownCheckTimer = setTimeout(() => {
+      this.shutdownCheckTimer = null
+      this.applyShutdownCheck()
+    }, 2000)
+  }
+
+  private applyShutdownCheck(): void {
+    const cfg = this.config.get().download
+    if (!cfg.shutdownOnComplete || this.shutdownAt) return
+    const decision = evaluateShutdown(this.tasks, {
+      enabled: cfg.shutdownOnComplete,
+      finishedThisSession: this.finishedThisSession
+    })
+    if (decision === 'blocked') {
+      const blocked = this.tasks.filter((task) => task.status === 'paused' || task.status === 'partial' || task.status === 'failed')
+      logger.warn('系统', `还有 ${blocked.length} 个任务未成功（暂停/失败），已跳过自动关机`)
+      return
+    }
+    if (decision !== 'ok') return
+
+    const delay = Math.max(0, Math.min(3600, Math.round(cfg.shutdownDelay)))
+    if (process.platform !== 'win32') {
+      logger.warn('系统', '自动关机仅支持 Windows，已跳过')
+      return
+    }
+    this.shutdownAt = Date.now() + delay * 1000
+    try {
+      const child = spawn('shutdown', ['/s', '/t', String(delay)], { windowsHide: true })
+      child.on('error', (error) => {
+        this.shutdownAt = 0
+        this.onShutdown?.(null)
+        logger.warn('系统', `调用关机命令失败：${error.message}`)
+      })
+    } catch (error) {
+      this.shutdownAt = 0
+      this.onShutdown?.(null)
+      logger.warn('系统', `调用关机命令失败：${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    this.onShutdown?.(this.getShutdownState())
+    logger.info('系统', `全部任务已完成，${delay} 秒后自动关机（可在界面点击取消）`)
   }
 
   private load(): void {
@@ -186,6 +281,7 @@ export class TaskManager {
 
   private emit(task: Task, force = false): void {
     task.updatedAt = new Date().toISOString()
+    this.noteStatusChange(task)
     const now = Date.now()
     const last = this.lastEmit.get(task.id) ?? 0
     if (!force && now - last < 350) {

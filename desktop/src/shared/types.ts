@@ -12,6 +12,15 @@ export interface DownloadConfig {
   fileConcurrency: number
   connections: number
   deleteMode: DeleteMode
+  /** 全部任务下载完成后自动关机 */
+  shutdownOnComplete: boolean
+  /** 关机倒计时（秒），0 表示立即关机 */
+  shutdownDelay: number
+}
+
+/** 自动关机计划：null 表示没有待执行的关机 */
+export interface ShutdownState {
+  executeAt: number
 }
 
 export interface PanHubConfig {
@@ -275,6 +284,10 @@ export interface IpcApi {
     setAutoLaunch: (enabled: boolean) => Promise<boolean>
     openExternal: (url: string) => Promise<void>
   }
+  system: {
+    shutdownState: () => Promise<ShutdownState | null>
+    cancelShutdown: () => Promise<void>
+  }
   logs: {
     list: () => Promise<LogLine[]>
     clear: () => Promise<void>
@@ -286,5 +299,6 @@ export interface IpcApi {
     onSign: (cb: (result: SignResult) => void) => () => void
     onAccount: (cb: (account: PublicConfig['account']) => void) => () => void
     onNavigate: (cb: (page: string) => void) => () => void
+    onShutdown: (cb: (state: ShutdownState | null) => void) => () => void
   }
 }

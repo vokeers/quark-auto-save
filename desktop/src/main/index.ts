@@ -196,6 +196,7 @@ app.whenReady().then(() => {
   tasks = new TaskManager({
     config,
     onUpdate: (task) => sendToRenderer('task:update', task),
+    onShutdown: (state) => sendToRenderer('app:shutdown', state),
     onFinished: (task) => {
       if (task.status === 'completed') {
         const noFiles = Boolean(task.message?.includes('没有可下载文件'))

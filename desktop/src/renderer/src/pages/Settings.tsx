@@ -15,6 +15,8 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
   const [fileConcurrency, setFileConcurrency] = useState(config.download.fileConcurrency)
   const [connections, setConnections] = useState(config.download.connections)
   const [deleteMode, setDeleteMode] = useState<DeleteMode>(config.download.deleteMode)
+  const [shutdownOnComplete, setShutdownOnComplete] = useState(config.download.shutdownOnComplete)
+  const [shutdownDelay, setShutdownDelay] = useState(String(config.download.shutdownDelay))
   const [autoLaunch, setAutoLaunch] = useState(config.app.autoLaunch)
   const [minimizeToTray, setMinimizeToTray] = useState(config.app.minimizeToTray)
   const [theme, setTheme] = useState<ThemeMode>(config.app.theme)
@@ -27,6 +29,8 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
     setFileConcurrency(config.download.fileConcurrency)
     setConnections(config.download.connections)
     setDeleteMode(config.download.deleteMode)
+    setShutdownOnComplete(config.download.shutdownOnComplete)
+    setShutdownDelay(String(config.download.shutdownDelay))
     setAutoLaunch(config.app.autoLaunch)
     setMinimizeToTray(config.app.minimizeToTray)
     setTheme(config.app.theme)
@@ -50,7 +54,9 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
           root: root.trim(),
           fileConcurrency: Number(fileConcurrency),
           connections: Math.max(1, Math.round(Number(connections) || 32)),
-          deleteMode
+          deleteMode,
+          shutdownOnComplete,
+          shutdownDelay: Math.min(3600, Math.max(0, Math.round(Number(shutdownDelay) || 0)))
         },
         app: {
           autoLaunch,
@@ -147,6 +153,38 @@ export function SettingsPage({ config, onConfigChanged }: SettingsPageProps): Re
                   <span>直接清理回收站记录，无法恢复。</span>
                 </div>
               </button>
+            </div>
+          </div>
+          <div className="field">
+            <span className="field-label">下载完成后自动关机</span>
+            <div className="settings-list">
+              <div className="settings-row">
+                <div>
+                  <strong>全部任务完成后关闭电脑</strong>
+                  <span>只有本次运行中所有任务都成功完成才会触发；存在暂停/失败任务时跳过，倒计时期间开始新任务会自动取消。</span>
+                </div>
+                <Switch checked={shutdownOnComplete} onChange={setShutdownOnComplete} />
+              </div>
+              {shutdownOnComplete ? (
+                <div className="settings-row">
+                  <div>
+                    <strong>关机倒计时</strong>
+                    <span>0 表示立即关机。执行后界面顶部会出现倒计时提示，可随时点「取消关机」。</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      className="input"
+                      type="number"
+                      min={0}
+                      max={3600}
+                      style={{ width: 92 }}
+                      value={shutdownDelay}
+                      onChange={(event) => setShutdownDelay(event.target.value)}
+                    />
+                    <span className="muted">秒</span>
+                  </div>
+                </div>
+              ) : null}
             </div>
           </div>
         </Card>
